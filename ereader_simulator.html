@@ -1,394 +1,2798 @@
-name: Build InkRead E-Ink APK
-​on:
-push:
-branches: [ main, master ]
-workflow_dispatch:
-​jobs:
-build-apk:
-runs-on: ubuntu-latest
-​steps:
-- name: Checkout repository
-uses: actions/checkout@v4
-​- name: Setup Java 17
-uses: actions/setup-java@v4
-with:
-distribution: 'temurin'
-java-version: '17'
-​- name: Setup Gradle
-uses: gradle/actions/setup-gradle@v4
-with:
-gradle-version: '8.7'
-​- name: Prepare Android Project & Embed InkRead HTML
-shell: bash
-run: |
-set -euo pipefail
-​# 1. Tự động tìm file HTML ứng dụng trong repository
-HTML_SRC=""
-if [ -f "ereader_simulator.html" ]; then
-HTML_SRC="ereader_simulator.html"
-elif [ -f "index.html" ]; then
-HTML_SRC="index.html"
-else
-HTML_SRC=$(find . -maxdepth 2 -type f -name ".html" ! -path "./android-build/" | head -n 1 || true)
-fi
-​if [ -z "$HTML_SRC" ] \vert{}\vert{} [ ! -f "$HTML_SRC" ]; then
-echo "::error::Không tìm thấy file ereader_simulator.html hoặc index.html trong repository!"
-exit 1
-fi
-echo "Đã tìm thấy file ứng dụng: $HTML_SRC"
-​# 2. Tạo cấu trúc dự án Android Native WebView
-APP_DIR="android-build"
-mkdir -p "$APP_DIR/app/src/main/java/com/inkread/ereader"
-mkdir -p "$APP_DIR/app/src/main/assets"
-mkdir -p "$APP_DIR/app/src/main/res/drawable"
-mkdir -p "$APP_DIR/app/src/main/res/values"
-​# 3. Nhúng file HTML và tải sẵn JSZip offline để đọc EPUB không cần mạng
-cp "$HTML_SRC" "$APP_DIR/app/src/main/assets/index.html"
-if curl -fsSL "https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js" -o "$APP_DIR/app/src/main/assets/jszip.min.js"; then
-sed -i 's|https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js|./jszip.min.js|g' "$APP_DIR/app/src/main/assets/index.html"
-echo "Đã tích hợp JSZip offline thành công."
-fi
-​# Mặc định toàn màn hình khi chạy dưới dạng ứng dụng Android APK
-sed -i 's/fullscreen: false/fullscreen: true/g' "$APP_DIR/app/src/main/assets/index.html"
-​# 4. Tạo settings.gradle
-cat << 'EOF_SETTINGS' > "$APP_DIR/settings.gradle"
-pluginManagement {
-repositories {
-google()
-mavenCentral()
-gradlePluginPortal()
-}
-}
-dependencyResolutionManagement {
-repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
-repositories {
-google()
-mavenCentral()
-}
-}
-rootProject.name = "InkRead"
-include ':app'
-EOF_SETTINGS
-​# 5. Tạo gradle.properties
-cat << 'EOF_PROPS' > "$APP_DIR/gradle.properties"
-org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
-android.useAndroidX=true
-android.nonTransitiveRClass=true
-EOF_PROPS
-​# 6. Tạo build.gradle gốc
-cat << 'EOF_ROOT_GRADLE' > "$APP_DIR/build.gradle"
-plugins {
-id 'com.android.application' version '8.4.2' apply false
-}
-EOF_ROOT_GRADLE
-​# 7. Tạo app/build.gradle
-cat << 'EOF_APP_GRADLE' > "$APP_DIR/app/build.gradle"
-plugins {
-id 'com.android.application'
-}
-​android {
-namespace 'com.inkread.ereader'
-compileSdk 34
-​defaultConfig {
-applicationId 'com.inkread.ereader'
-minSdk 24
-targetSdk 34
-versionCode 1
-versionName '1.0.0'
-}
-​buildTypes {
-debug {
-minifyEnabled false
-}
-release {
-minifyEnabled false
-}
-}
-​compileOptions {
-sourceCompatibility JavaVersion.VERSION_17
-targetCompatibility JavaVersion.VERSION_17
-}
-}
-EOF_APP_GRADLE
-​# 8. Tạo AndroidManifest.xml
-cat << 'EOF_MANIFEST' > "$APP_DIR/app/src/main/AndroidManifest.xml"
-<?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
-​<uses-permission android:name="android.permission.INTERNET" />
-<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-​<application
-android:allowBackup="true"
-android:icon="@drawable/ic_launcher"
-android:label="InkRead E-Ink"
-android:theme="@style/InkReadTheme"
-android:usesCleartextTraffic="true"
-android:hardwareAccelerated="true">
-​<activity
-android:name=".MainActivity"
-android:exported="true"
-android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout">
-<intent-filter>
-<action android:name="android.intent.action.MAIN" />
-<category android:name="android.intent.category.LAUNCHER" />
-</intent-filter>
-</activity>
-</application>
-</manifest>
-EOF_MANIFEST
-​# 9. Tạo Theme màu giấy E-Ink
-cat << 'EOF_STYLES' > "$APP_DIR/app/src/main/res/values/styles.xml"
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-<style name="InkReadTheme" parent="@android:style/Theme.Material.Light.NoActionBar">
-<item name="android:statusBarColor">#efede4</item>
-<item name="android:windowLightStatusBar">true</item>
-<item name="android:navigationBarColor">#efede4</item>
-<item name="android:windowBackground">#efede4</item>
-</style>
-</resources>
-EOF_STYLES
-​# 10. Tạo biểu tượng ứng dụng E-Ink Vector
-cat << 'EOF_ICON' > "$APP_DIR/app/src/main/res/drawable/ic_launcher.xml"
-<?xml version="1.0" encoding="utf-8"?>
-<vector xmlns:android="http://schemas.android.com/apk/res/android"
-android:width="108dp"
-android:height="108dp"
-android:viewportWidth="108"
-android:viewportHeight="108">
-<path
-android:fillColor="#EFEDE4"
-android:pathData="M0,0h108v108h-108z" />
-<path
-android:fillColor="#1A1A18"
-android:pathData="M24,26 C24,22.7 26.7,20 30,20 L52,20 C53.2,20 54,20.8 54,22 L54,84 C54,85.2 53.2,86 52,86 L30,86 C26.7,86 24,83.3 24,80 Z" />
-<path
-android:fillColor="#EFEDE4"
-android:pathData="M29,26 L49,26 L49,80 L29,80 Z" />
-<path
-android:fillColor="#1A1A18"
-android:pathData="M54,22 C54,20.8 54.8,20 56,20 L78,20 C81.3,20 84,22.7 84,26 L84,80 C84,83.3 81.3,86 78,86 L56,86 C54.8,86 54,85.2 54,84 Z" />
-<path
-android:fillColor="#EFEDE4"
-android:pathData="M59,26 L79,26 L79,80 L59,80 Z" />
-<path
-android:fillColor="#1A1A18"
-android:pathData="M33,36h12v3h-12z M33,44h12v3h-12z M33,52h10v3h-10z M63,36h12v3h-12z M63,44h12v3h-12z M63,52h10v3h-10z" />
-</vector>
-EOF_ICON
-​# 11. Tạo MainActivity.java (WebView + chọn tệp + nút âm lượng lật trang + nút Back thông minh)
-cat << 'EOF_JAVA' > "$APP_DIR/app/src/main/java/com/inkread/ereader/MainActivity.java"
-package com.inkread.ereader;
-​import android.annotation.SuppressLint;
-import android.app.Activity;
-import android.content.Intent;
-import android.net.Uri;
-import android.os.Bundle;
-import android.view.KeyEvent;
-import android.view.View;
-import android.webkit.JavascriptInterface;
-import android.webkit.ValueCallback;
-import android.webkit.WebChromeClient;
-import android.webkit.WebResourceRequest;
-import android.webkit.WebSettings;
-import android.webkit.WebView;
-import android.webkit.WebViewClient;
-import android.widget.Toast;
-​/
-* MainActivity bọc ứng dụng InkRead OS E-Ink trong WebView gốc:
-* - Hỗ trợ chọn tệp .epub/.txt/.md/.xml/.json từ bộ nhớ máy.
-* - Hỗ trợ phím Âm lượng Lên/Xuống để lật trang khi đang đọc sách.
-* - Nút Back quay về thư viện hoặc đóng bảng cài đặt trước khi thoát app.
-* - Cho phép kết nối trực tiếp tới OPDS & Google Drive mà không bị chặn CORS.
-*/
-public class MainActivity extends Activity {
-​private static final int FILE_CHOOSER_REQUEST_CODE = 1001;
-private WebView webView;
-private ValueCallback<Uri[]> fileUploadCallback;
-private volatile boolean isReadingMode = false;
-private long lastBackPressTime = 0L;
-​private final class InkReadBridge {
-@JavascriptInterface
-public void setReadingMode(boolean active) {
-isReadingMode = active;
-}
-}
-​@SuppressLint("SetJavaScriptEnabled")
-@SuppressWarnings("deprecation")
-@Override
-protected void onCreate(Bundle savedInstanceState) {
-super.onCreate(savedInstanceState);
-​webView = new WebView(this);
-webView.setOverScrollMode(View.OVER_SCROLL_NEVER);
-setContentView(webView);
-​WebSettings settings = webView.getSettings();
-settings.setJavaScriptEnabled(true);
-settings.setDomStorageEnabled(true);
-settings.setDatabaseEnabled(true);
-settings.setAllowFileAccess(true);
-settings.setAllowContentAccess(true);
-settings.setAllowFileAccessFromFileURLs(true);
-settings.setAllowUniversalAccessFromFileURLs(true);
-settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
-settings.setCacheMode(WebSettings.LOAD_DEFAULT);
-​webView.addJavascriptInterface(new InkReadBridge(), "AndroidInkRead");
-​webView.setWebViewClient(new WebViewClient() {
-@Override
-public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-Uri uri = request.getUrl();
-String scheme = uri.getScheme();
-if ("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme)) {
-try {
-startActivity(new Intent(Intent.ACTION_VIEW, uri));
-} catch (Exception ignored) { }
-return true;
-}
-return false;
-}
-​@Override
-public void onPageFinished(WebView view, String url) {
-super.onPageFinished(view, url);
-// Đồng bộ trạng thái đang đọc sách để kích hoạt phím cứng Âm lượng lật trang
-view.evaluateJavascript(
-"(function(){" +
-"if(window.__inkBridgeInit)return;window.__inkBridgeInit=true;" +
-"var rv=document.getElementById('readerView');if(!rv)return;" +
-"var sync=function(){try{AndroidInkRead.setReadingMode(rv.classList.contains('active'));}catch(e){}};" +
-"sync();" +
-"new MutationObserver(sync).observe(rv,{attributes:true,attributeFilter:['class']});" +
-"})();",
-null
-);
-}
-});
-​webView.setWebChromeClient(new WebChromeClient() {
-@Override
-public boolean onShowFileChooser(
-WebView view,
-ValueCallback<Uri[]> filePathCallback,
-FileChooserParams fileChooserParams) {
-if (fileUploadCallback != null) {
-fileUploadCallback.onReceiveValue(null);
-}
-fileUploadCallback = filePathCallback;
-​Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
-intent.addCategory(Intent.CATEGORY_OPENABLE);
-intent.setType("/");
-try {
-startActivityForResult(
-Intent.createChooser(intent, "Chọn tệp sách (.epub, .txt, .md, .xml, .json)"),
-FILE_CHOOSER_REQUEST_CODE
-);
-return true;
-} catch (Exception e) {
-fileUploadCallback = null;
-Toast.makeText(MainActivity.this, "Không mở được trình chọn tệp", Toast.LENGTH_SHORT).show();
-return false;
-}
-}
-});
-​webView.loadUrl("file:///android_asset/index.html");
-}
-​@SuppressWarnings("deprecation")
-@Override
-protected void onActivityResult(int requestCode, int resultCode, Intent data) {
-super.onActivityResult(requestCode, resultCode, data);
-if (requestCode == FILE_CHOOSER_REQUEST_CODE && fileUploadCallback != null) {
-Uri[] results = null;
-if (resultCode == RESULT_OK && data != null) {
-Uri singleUri = data.getData();
-if (singleUri != null) {
-results = new Uri[]{ singleUri };
-} else if (data.getClipData() != null) {
-int count = data.getClipData().getItemCount();
-results = new Uri[count];
-for (int i = 0; i < count; i++) {
-results[i] = data.getClipData().getItemAt(i).getUri();
-}
-}
-}
-fileUploadCallback.onReceiveValue(results);
-fileUploadCallback = null;
-}
-}
-​@Override
-public boolean dispatchKeyEvent(KeyEvent event) {
-int keyCode = event.getKeyCode();
-if (isReadingMode && (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN || keyCode == KeyEvent.KEYCODE_VOLUME_UP)) {
-if (event.getAction() == KeyEvent.ACTION_DOWN) {
-String target = (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) ? "zoneNext" : "zonePrev";
-webView.evaluateJavascript(
-"(function(){var z=document.getElementById('" + target + "');if(z)z.click();})();",
-null
-);
-}
-return true;
-}
-return super.dispatchKeyEvent(event);
-}
-​@SuppressWarnings("deprecation")
-@Override
-public void onBackPressed() {
-String js = "(function(){" +
-"var s=document.getElementById('sleepScreen');" +
-"if(s&&s.classList.contains('active')){s.click();return true;}" +
-"var modals=['confirmModal','pasteModal','webImportModal'];" +
-"for(var i=0;i<modals.length;i++){var m=document.getElementById(modals[i]);if(m&&m.classList.contains('open')){m.classList.remove('open');return true;}}" +
-"var sheets=document.querySelectorAll('.eink-sheet.open');" +
-"if(sheets.length>0){sheets.forEach(function(el){el.classList.remove('open');});return true;}" +
-"var rv=document.getElementById('readerView');" +
-"if(rv&&rv.classList.contains('active')){var b=document.getElementById('backToLibBtn');if(b){b.click();return true;}}" +
-"return false;" +
-"})()";
-​webView.evaluateJavascript(js, value -> {
-if (!"true".equals(value)) {
-long now = System.currentTimeMillis();
-if (now - lastBackPressTime < 2000L) {
-finish();
-} else {
-lastBackPressTime = now;
-Toast.makeText(MainActivity.this, "Bấm Quay lại lần nữa để thoát InkRead", Toast.LENGTH_SHORT).show();
-}
-}
-});
-}
-​@Override
-protected void onPause() {
-super.onPause();
-if (webView != null) webView.onPause();
-}
-​@Override
-protected void onResume() {
-super.onResume();
-if (webView != null) webView.onResume();
-}
-​@Override
-protected void onDestroy() {
-if (webView != null) {
-webView.destroy();
-webView = null;
-}
-super.onDestroy();
-}
-}
-EOF_JAVA
-​- name: Accept Android SDK Licenses
-shell: bash
-run: |
-if [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
-yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
-fi
-​- name: Build Android APK
-working-directory: android-build
-run: gradle assembleDebug --no-daemon
-​- name: Rename Output APK
-shell: bash
-run: |
-mkdir -p output
-cp android-build/app/build/outputs/apk/debug/app-debug.apk output/InkRead-EInk.apk
-ls -lh output/InkRead-EInk.apk
-​- name: Upload InkRead-EInk.apk
-uses: actions/upload-artifact@v4
-with:
-name: InkRead-EInk-APK
-path: output/InkRead-EInk.apk
-retention-days: 30
+```html
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#1e1e1e" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>InkRead OS — Giả Lập Máy Đọc Sách E-Ink</title>
+
+  <!-- Google Fonts với fallback hệ thống để chạy mượt cả khi đóng gói APK offline -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&family=Literata:ital,opsz,wght@0,7..72,400;0,7..72,600;0,7..72,700;1,7..72,400&family=Lora:ital,wght@0,400;0,600;0,700;1,400&display=swap" rel="stylesheet" />
+
+  <!-- JSZip hỗ trợ đọc file .epub (có xử lý dự phòng nếu chạy offline hoàn toàn) -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js" defer></script>
+
+  <style>
+    /* ==========================================================================
+       1. DESIGN TOKENS & E-INK THEMES
+       ========================================================================== */
+    :root {
+      --eink-bg: #efede4;
+      --eink-surface: #e6e3d8;
+      --eink-ink: #1a1a18;
+      --eink-ink-muted: #57564f;
+      --eink-border: #2b2b28;
+      --eink-border-soft: rgba(26, 26, 24, 0.22);
+      --eink-accent: #1a1a18;
+      --eink-inverse-bg: #1a1a18;
+      --eink-inverse-ink: #efede4;
+
+      --bezel-bg: #222325;
+      --bezel-edge: #35373a;
+      --desk-bg: #121315;
+
+      --reader-font: 'Literata', Georgia, 'Times New Roman', serif;
+      --reader-size: 18px;
+      --reader-line-height: 1.68;
+      --reader-margin-x: 24px;
+      --reader-align: justify;
+
+      --frontlight-dim: 0;
+      --warmth-opacity: 0.08;
+      --grain-opacity: 0.055;
+    }
+
+    [data-theme="sepia"] {
+      --eink-bg: #e9dec6;
+      --eink-surface: #dfd1b5;
+      --eink-ink: #2a2117;
+      --eink-ink-muted: #655644;
+      --eink-border: #3a2f22;
+      --eink-border-soft: rgba(42, 33, 23, 0.22);
+      --eink-accent: #2a2117;
+      --eink-inverse-bg: #2a2117;
+      --eink-inverse-ink: #e9dec6;
+    }
+
+    [data-theme="pure"] {
+      --eink-bg: #f8f8f6;
+      --eink-surface: #ecece8;
+      --eink-ink: #111111;
+      --eink-ink-muted: #5a5a58;
+      --eink-border: #1d1d1c;
+      --eink-border-soft: rgba(17, 17, 17, 0.2);
+      --eink-accent: #111111;
+      --eink-inverse-bg: #111111;
+      --eink-inverse-ink: #f8f8f6;
+    }
+
+    [data-theme="dark"] {
+      --eink-bg: #161615;
+      --eink-surface: #222220;
+      --eink-ink: #dcdad0;
+      --eink-ink-muted: #959388;
+      --eink-border: #c9c7bc;
+      --eink-border-soft: rgba(220, 218, 208, 0.22);
+      --eink-accent: #dcdad0;
+      --eink-inverse-bg: #dcdad0;
+      --eink-inverse-ink: #161615;
+      --grain-opacity: 0.035;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      -webkit-tap-highlight-color: transparent;
+      user-select: none;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background-color: var(--desk-bg);
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+      color: var(--eink-ink);
+    }
+
+    /* ==========================================================================
+       2. HARDWARE DEVICE FRAME (MÔ PHỎNG VỎ MÁY ĐỌC SÁCH)
+       ========================================================================== */
+    .stage {
+      width: 100%;
+      height: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 18px;
+      background:
+        radial-gradient(circle at 20% 15%, rgba(255, 255, 255, 0.045), transparent 45%),
+        radial-gradient(circle at 80% 85%, rgba(255, 255, 255, 0.03), transparent 50%),
+        var(--desk-bg);
+      transition: padding 0.2s ease;
+    }
+
+    .stage.fullscreen-mode {
+      padding: 0;
+    }
+
+    .ereader-device {
+      position: relative;
+      width: 100%;
+      max-width: 470px;
+      height: 100%;
+      max-height: 820px;
+      background: linear-gradient(155deg, #2b2d30 0%, #1c1d1f 55%, #161719 100%);
+      border-radius: 30px;
+      padding: 18px 20px 38px 20px;
+      box-shadow:
+        0 28px 65px rgba(0, 0, 0, 0.72),
+        0 2px 6px rgba(0, 0, 0, 0.5),
+        inset 0 1px 1px rgba(255, 255, 255, 0.14),
+        inset 0 -2px 6px rgba(0, 0, 0, 0.65);
+      display: flex;
+      flex-direction: column;
+      border: 1px solid #333538;
+      transition: all 0.2s ease;
+    }
+
+    .stage.fullscreen-mode .ereader-device {
+      max-width: 100%;
+      max-height: 100%;
+      border-radius: 0;
+      padding: 0;
+      border: none;
+      box-shadow: none;
+    }
+
+    .hw-side-buttons {
+      position: absolute;
+      right: -6px;
+      top: 50%;
+      transform: translateY(-50%);
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      z-index: 5;
+    }
+
+    .stage.fullscreen-mode .hw-side-buttons,
+    .stage.fullscreen-mode .device-chin,
+    .stage.fullscreen-mode .hw-power-btn {
+      display: none;
+    }
+
+    .hw-btn {
+      width: 7px;
+      height: 58px;
+      background: linear-gradient(90deg, #2d2f33, #4a4d52);
+      border: none;
+      border-radius: 0 5px 5px 0;
+      cursor: pointer;
+      box-shadow: 2px 2px 6px rgba(0, 0, 0, 0.45);
+      transition: transform 0.08s ease;
+    }
+
+    .hw-btn:active {
+      transform: translateX(-2px);
+    }
+
+    .hw-power-btn {
+      position: absolute;
+      top: -6px;
+      right: 42px;
+      width: 44px;
+      height: 7px;
+      background: linear-gradient(180deg, #4b4e54, #2b2d30);
+      border: none;
+      border-radius: 4px 4px 0 0;
+      cursor: pointer;
+    }
+
+    .hw-power-btn:active {
+      transform: translateY(2px);
+    }
+
+    .device-chin {
+      height: 36px;
+      margin-top: 4px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      color: #6b6e75;
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.24em;
+      text-transform: uppercase;
+      position: relative;
+    }
+
+    .power-led {
+      width: 5px;
+      height: 5px;
+      border-radius: 50%;
+      background: #7aa874;
+      box-shadow: 0 0 6px rgba(122, 168, 116, 0.65);
+    }
+
+    @media (max-width: 540px) {
+      .stage {
+        padding: 0;
+      }
+      .ereader-device {
+        max-width: 100%;
+        max-height: 100%;
+        border-radius: 0;
+        padding: 0;
+        border: none;
+        box-shadow: none;
+      }
+      .hw-side-buttons, .device-chin, .hw-power-btn {
+        display: none;
+      }
+    }
+
+    /* ==========================================================================
+       3. E-INK SCREEN CONTAINER & OPTICAL OVERLAYS
+       ========================================================================== */
+    .eink-screen {
+      position: relative;
+      flex: 1;
+      width: 100%;
+      height: 100%;
+      background-color: var(--eink-bg);
+      color: var(--eink-ink);
+      border-radius: 8px;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.35), inset 0 2px 10px rgba(0, 0, 0, 0.14);
+      transition: background-color 0.12s linear, color 0.12s linear;
+    }
+
+    .stage.fullscreen-mode .eink-screen {
+      border-radius: 0;
+      box-shadow: none;
+    }
+
+    @media (max-width: 540px) {
+      .eink-screen {
+        border-radius: 0;
+        box-shadow: none;
+      }
+    }
+
+    .eink-screen.eink-flashing {
+      filter: invert(1) contrast(1.15);
+    }
+
+    .eink-grain-overlay {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      z-index: 90;
+      opacity: var(--grain-opacity);
+      background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+    }
+
+    .eink-warmth-overlay {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      z-index: 91;
+      background-color: #ff9d2e;
+      mix-blend-mode: multiply;
+      opacity: var(--warmth-opacity);
+      transition: opacity 0.15s ease;
+    }
+
+    .eink-brightness-overlay {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      z-index: 92;
+      background-color: #000000;
+      opacity: var(--frontlight-dim);
+      transition: opacity 0.15s ease;
+    }
+
+    /* ==========================================================================
+       4. SYSTEM STATUS BAR (THANH TRẠNG THÁI OS)
+       ========================================================================== */
+    .os-statusbar {
+      height: 30px;
+      padding: 0 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.02em;
+      color: var(--eink-ink-muted);
+      border-bottom: 1px solid var(--eink-border-soft);
+      flex-shrink: 0;
+      background: var(--eink-bg);
+      z-index: 20;
+    }
+
+    .os-statusbar.minimal {
+      border-bottom-color: transparent;
+      height: 26px;
+    }
+
+    .status-group {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .battery-icon {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .battery-shell {
+      width: 19px;
+      height: 10px;
+      border: 1.4px solid currentColor;
+      border-radius: 2px;
+      padding: 1px;
+      position: relative;
+      display: flex;
+    }
+
+    .battery-shell::after {
+      content: '';
+      position: absolute;
+      right: -3.5px;
+      top: 2px;
+      width: 2px;
+      height: 4px;
+      background: currentColor;
+      border-radius: 0 1px 1px 0;
+    }
+
+    .battery-fill {
+      height: 100%;
+      width: 84%;
+      background: currentColor;
+    }
+
+    /* ==========================================================================
+       5. VIEWS & NAVIGATION (THƯ VIỆN / ĐỌC SÁCH)
+       ========================================================================== */
+    .view {
+      display: none;
+      flex: 1;
+      min-height: 0;
+      flex-direction: column;
+      position: relative;
+    }
+
+    .view.active {
+      display: flex;
+    }
+
+    .lib-header {
+      padding: 14px 16px 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 1.5px solid var(--eink-border);
+      gap: 10px;
+    }
+
+    .lib-title {
+      font-family: 'Literata', serif;
+      font-size: 21px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+
+    .lib-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .eink-icon-btn {
+      width: 34px;
+      height: 34px;
+      border-radius: 8px;
+      border: 1.4px solid var(--eink-border);
+      background: transparent;
+      color: var(--eink-ink);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+    }
+
+    .eink-icon-btn:active {
+      background: var(--eink-inverse-bg);
+      color: var(--eink-inverse-ink);
+    }
+
+    .eink-btn {
+      height: 34px;
+      padding: 0 12px;
+      border-radius: 8px;
+      border: 1.4px solid var(--eink-border);
+      background: transparent;
+      color: var(--eink-ink);
+      font-size: 12.5px;
+      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      cursor: pointer;
+      white-space: nowrap;
+      font-family: inherit;
+    }
+
+    .eink-btn.primary {
+      background: var(--eink-inverse-bg);
+      color: var(--eink-inverse-ink);
+    }
+
+    .eink-btn:active {
+      opacity: 0.78;
+    }
+
+    .lib-toolbar {
+      padding: 10px 16px;
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      border-bottom: 1px solid var(--eink-border-soft);
+    }
+
+    .search-input {
+      flex: 1;
+      height: 34px;
+      border: 1.3px solid var(--eink-border-soft);
+      border-radius: 8px;
+      background: var(--eink-surface);
+      color: var(--eink-ink);
+      padding: 0 11px;
+      font-size: 13px;
+      font-family: inherit;
+      outline: none;
+      user-select: text;
+    }
+
+    .search-input:focus {
+      border-color: var(--eink-border);
+    }
+
+    .lib-content {
+      flex: 1;
+      overflow-y: auto;
+      padding: 14px 16px 24px;
+    }
+
+    .lib-section-label {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--eink-ink-muted);
+      margin-bottom: 10px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    .book-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 14px;
+    }
+
+    @media (min-width: 680px) {
+      .stage.fullscreen-mode .book-grid {
+        grid-template-columns: repeat(auto-fill, minmax(165px, 1fr));
+      }
+    }
+
+    .book-card {
+      border: 1.5px solid var(--eink-border);
+      border-radius: 6px;
+      background: var(--eink-bg);
+      display: flex;
+      flex-direction: column;
+      cursor: pointer;
+      position: relative;
+      overflow: hidden;
+      box-shadow: 3px 3px 0 var(--eink-border-soft);
+    }
+
+    .book-card:active {
+      transform: translate(1px, 1px);
+      box-shadow: 1px 1px 0 var(--eink-border-soft);
+    }
+
+    .book-cover {
+      aspect-ratio: 3 / 3.9;
+      padding: 14px 12px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      border-bottom: 1.2px solid var(--eink-border);
+      position: relative;
+      background: var(--eink-surface);
+    }
+
+    .book-cover.pattern-classic {
+      background-image: linear-gradient(180deg, transparent 0%, rgba(0, 0, 0, 0.04) 100%);
+    }
+    .book-cover.pattern-frame::before {
+      content: '';
+      position: absolute;
+      inset: 7px;
+      border: 1px solid var(--eink-border-soft);
+      pointer-events: none;
+    }
+    .book-cover.pattern-dark {
+      background: var(--eink-inverse-bg);
+      color: var(--eink-inverse-ink);
+    }
+    .book-cover.pattern-dark .cover-author,
+    .book-cover.pattern-dark .cover-tag {
+      color: var(--eink-inverse-ink);
+      opacity: 0.78;
+      border-color: rgba(255, 255, 255, 0.35);
+    }
+
+    .cover-tag {
+      align-self: flex-start;
+      font-size: 9.5px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      padding: 2px 6px;
+      border: 1px solid var(--eink-border);
+      border-radius: 3px;
+    }
+
+    .cover-title {
+      font-family: 'Literata', serif;
+      font-size: 15.5px;
+      font-weight: 700;
+      line-height: 1.3;
+      margin: 8px 0 4px;
+      display: -webkit-box;
+      -webkit-line-clamp: 4;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+
+    .cover-author {
+      font-size: 11px;
+      color: var(--eink-ink-muted);
+      font-style: italic;
+    }
+
+    .book-meta {
+      padding: 8px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      background: var(--eink-bg);
+    }
+
+    .book-progress-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--eink-ink-muted);
+    }
+
+    .mini-progress-track {
+      height: 4px;
+      width: 100%;
+      background: var(--eink-surface);
+      border: 1px solid var(--eink-border-soft);
+      border-radius: 2px;
+      overflow: hidden;
+    }
+
+    .mini-progress-fill {
+      height: 100%;
+      background: var(--eink-ink);
+    }
+
+    .book-delete-btn {
+      position: absolute;
+      top: 6px;
+      right: 6px;
+      width: 24px;
+      height: 24px;
+      border-radius: 4px;
+      border: 1px solid var(--eink-border);
+      background: var(--eink-bg);
+      color: var(--eink-ink);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      z-index: 4;
+      font-size: 12px;
+    }
+
+    .lib-footer {
+      height: 50px;
+      border-top: 1.5px solid var(--eink-border);
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      background: var(--eink-bg);
+      flex-shrink: 0;
+    }
+
+    .lib-tab {
+      border: none;
+      background: transparent;
+      color: var(--eink-ink-muted);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 3px;
+      font-size: 10.5px;
+      font-weight: 600;
+      cursor: pointer;
+      font-family: inherit;
+    }
+
+    .lib-tab.active {
+      color: var(--eink-ink);
+      background: var(--eink-surface);
+    }
+
+    /* ==========================================================================
+       6. READER VIEW (MÀN HÌNH ĐỌC PHÂN TRANG E-INK)
+       ========================================================================== */
+    .reader-stage {
+      flex: 1;
+      min-height: 0;
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    .bookmark-ribbon {
+      position: absolute;
+      top: 0;
+      right: 18px;
+      width: 22px;
+      height: 34px;
+      z-index: 15;
+      cursor: pointer;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.12s linear;
+    }
+
+    .bookmark-ribbon.saved {
+      opacity: 1;
+      pointer-events: auto;
+    }
+
+    .page-viewport {
+      flex: 1;
+      min-height: 0;
+      width: 100%;
+      padding: 12px var(--reader-margin-x) 10px var(--reader-margin-x);
+      overflow: hidden;
+      position: relative;
+    }
+
+    .page-mask {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      position: relative;
+    }
+
+    .page-flow {
+      height: 100%;
+      column-fill: auto;
+      font-family: var(--reader-font);
+      font-size: var(--reader-size);
+      line-height: var(--reader-line-height);
+      text-align: var(--reader-align);
+      color: var(--eink-ink);
+      word-wrap: break-word;
+      overflow-wrap: break-word;
+      hyphens: auto;
+      will-change: transform;
+    }
+
+    .page-flow h1, .page-flow h2, .page-flow h3 {
+      font-family: var(--reader-font);
+      text-align: left;
+      line-height: 1.3;
+      break-after: avoid;
+      page-break-after: avoid;
+    }
+
+    .page-flow .book-chapter-title {
+      font-size: 1.35em;
+      font-weight: 700;
+      margin: 0.4em 0 0.8em;
+      padding-bottom: 0.4em;
+      border-bottom: 1.2px solid var(--eink-border-soft);
+      break-before: column;
+    }
+
+    .page-flow .book-chapter-title:first-child {
+      break-before: auto;
+    }
+
+    .page-flow p {
+      margin-bottom: 0.85em;
+      text-indent: 1.4em;
+    }
+
+    .page-flow p.no-indent {
+      text-indent: 0;
+    }
+
+    .page-flow blockquote {
+      margin: 0.9em 0;
+      padding: 0.5em 0.9em;
+      border-left: 2.5px solid var(--eink-border);
+      font-style: italic;
+      background: var(--eink-surface);
+    }
+
+    .reader-footer {
+      height: 34px;
+      padding: 0 var(--reader-margin-x);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11px;
+      color: var(--eink-ink-muted);
+      flex-shrink: 0;
+      border-top: 1px solid var(--eink-border-soft);
+      gap: 10px;
+    }
+
+    .reader-footer-title {
+      flex: 1;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      font-style: italic;
+    }
+
+    .tap-zones {
+      position: absolute;
+      inset: 0;
+      z-index: 10;
+      display: grid;
+      grid-template-columns: 28% 44% 28%;
+    }
+
+    .tap-zone {
+      cursor: pointer;
+    }
+
+    /* ==========================================================================
+       7. READER HUD OVERLAYS (THANH MENU TRÊN / DƯỚI & BẢNG CÀI ĐẶT)
+       ========================================================================== */
+    .reader-hud-top {
+      position: absolute;
+      top: 0;
+      left: 0;
+      right: 0;
+      background: var(--eink-bg);
+      border-bottom: 1.5px solid var(--eink-border);
+      padding: 8px 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      z-index: 40;
+      transform: translateY(-110%);
+      transition: transform 0.14s ease-out;
+    }
+
+    .reader-hud-top.open {
+      transform: translateY(0);
+    }
+
+    .hud-book-title {
+      flex: 1;
+      font-size: 13.5px;
+      font-weight: 700;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .reader-hud-bottom {
+      position: absolute;
+      bottom: 0;
+      left: 0;
+      right: 0;
+      background: var(--eink-bg);
+      border-top: 1.5px solid var(--eink-border);
+      padding: 12px 16px 14px;
+      z-index: 40;
+      transform: translateY(110%);
+      transition: transform 0.14s ease-out;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .reader-hud-bottom.open {
+      transform: translateY(0);
+    }
+
+    .scrubber-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 12px;
+      font-weight: 600;
+    }
+
+    .hud-actions-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 8px;
+    }
+
+    .hud-action-btn {
+      padding: 8px 4px;
+      border-radius: 8px;
+      border: 1.3px solid var(--eink-border);
+      background: var(--eink-bg);
+      color: var(--eink-ink);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 4px;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+      font-family: inherit;
+    }
+
+    .hud-action-btn.active {
+      background: var(--eink-inverse-bg);
+      color: var(--eink-inverse-ink);
+    }
+
+    .eink-sheet {
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      max-height: 76%;
+      background: var(--eink-bg);
+      border-top: 2px solid var(--eink-border);
+      z-index: 50;
+      display: none;
+      flex-direction: column;
+      box-shadow: 0 -8px 24px rgba(0, 0, 0, 0.25);
+    }
+
+    .eink-sheet.open {
+      display: flex;
+    }
+
+    .sheet-header {
+      padding: 12px 16px;
+      border-bottom: 1.2px solid var(--eink-border-soft);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-weight: 700;
+      font-size: 14px;
+    }
+
+    .sheet-body {
+      padding: 14px 16px 20px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .control-group {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .control-label {
+      display: flex;
+      justify-content: space-between;
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--eink-ink);
+    }
+
+    .control-label span.val {
+      color: var(--eink-ink-muted);
+      font-weight: 600;
+    }
+
+    input[type="range"].eink-slider {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 100%;
+      height: 6px;
+      background: var(--eink-surface);
+      border: 1.2px solid var(--eink-border);
+      border-radius: 4px;
+      outline: none;
+    }
+
+    input[type="range"].eink-slider::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 20px;
+      height: 20px;
+      border-radius: 50%;
+      background: var(--eink-ink);
+      border: 2px solid var(--eink-bg);
+      box-shadow: 0 0 0 1.4px var(--eink-border);
+      cursor: pointer;
+    }
+
+    .pill-row {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 6px;
+    }
+
+    .pill-row.cols-3 {
+      grid-template-columns: repeat(3, 1fr);
+    }
+
+    .pill-row.cols-2 {
+      grid-template-columns: repeat(2, 1fr);
+    }
+
+    .pill-btn {
+      padding: 8px 6px;
+      border: 1.3px solid var(--eink-border-soft);
+      border-radius: 7px;
+      background: var(--eink-surface);
+      color: var(--eink-ink);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      text-align: center;
+      font-family: inherit;
+    }
+
+    .pill-btn.active {
+      background: var(--eink-inverse-bg);
+      color: var(--eink-inverse-ink);
+      border-color: var(--eink-border);
+    }
+
+    .toc-item {
+      padding: 11px 10px;
+      border-bottom: 1px solid var(--eink-border-soft);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      cursor: pointer;
+      font-size: 13.5px;
+    }
+
+    .toc-item:active {
+      background: var(--eink-surface);
+    }
+
+    /* ==========================================================================
+       8. MODALS, TOAST & SCREENSAVER (CHẾ ĐỘ NGỦ E-INK)
+       ========================================================================== */
+    .modal-backdrop {
+      position: absolute;
+      inset: 0;
+      background: rgba(15, 15, 14, 0.55);
+      z-index: 70;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 18px;
+    }
+
+    .modal-backdrop.open {
+      display: flex;
+    }
+
+    .eink-modal {
+      width: 100%;
+      max-width: 380px;
+      background: var(--eink-bg);
+      border: 2px solid var(--eink-border);
+      border-radius: 10px;
+      box-shadow: 5px 5px 0 rgba(0, 0, 0, 0.35);
+      display: flex;
+      flex-direction: column;
+      max-height: 85%;
+      overflow: hidden;
+    }
+
+    .modal-body {
+      padding: 14px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      overflow-y: auto;
+    }
+
+    .eink-input, .eink-textarea {
+      width: 100%;
+      border: 1.4px solid var(--eink-border);
+      border-radius: 7px;
+      background: var(--eink-surface);
+      color: var(--eink-ink);
+      padding: 9px 11px;
+      font-family: inherit;
+      font-size: 13.5px;
+      outline: none;
+      user-select: text;
+    }
+
+    .eink-textarea {
+      min-height: 130px;
+      resize: vertical;
+      line-height: 1.5;
+    }
+
+    .modal-footer {
+      padding: 10px 16px;
+      border-top: 1px solid var(--eink-border-soft);
+      display: flex;
+      justify-content: flex-end;
+      gap: 8px;
+    }
+
+    .eink-toast {
+      position: absolute;
+      bottom: 58px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: var(--eink-inverse-bg);
+      color: var(--eink-inverse-ink);
+      padding: 8px 16px;
+      border-radius: 20px;
+      font-size: 12px;
+      font-weight: 600;
+      z-index: 85;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.16s ease;
+      white-space: nowrap;
+      max-width: 90%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .eink-toast.show {
+      opacity: 1;
+    }
+
+    .sleep-screen {
+      position: absolute;
+      inset: 0;
+      background: var(--eink-bg);
+      color: var(--eink-ink);
+      z-index: 80;
+      display: none;
+      flex-direction: column;
+      align-items: center;
+      justify-content: space-between;
+      padding: 36px 28px;
+      text-align: center;
+      cursor: pointer;
+    }
+
+    .sleep-screen.active {
+      display: flex;
+    }
+
+    .sleep-art {
+      width: 150px;
+      height: 150px;
+      border: 1.6px solid var(--eink-border);
+      border-radius: 50%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      position: relative;
+      margin: 16px 0;
+    }
+
+    .sleep-art::before {
+      content: '';
+      position: absolute;
+      inset: 8px;
+      border: 1px dashed var(--eink-border-soft);
+      border-radius: 50%;
+    }
+
+    .sleep-quote {
+      font-family: 'Literata', serif;
+      font-size: 17px;
+      font-style: italic;
+      line-height: 1.6;
+      max-width: 300px;
+    }
+
+    .sleep-hint {
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      color: var(--eink-ink-muted);
+      border-top: 1px solid var(--eink-border-soft);
+      padding-top: 12px;
+      width: 100%;
+    }
+
+    ::-webkit-scrollbar {
+      width: 5px;
+    }
+    ::-webkit-scrollbar-track {
+      background: transparent;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: var(--eink-border-soft);
+      border-radius: 3px;
+    }
+
+    /* Giao diện bổ sung cho chức năng Nạp sách từ Web & Tủ OPDS */
+    @media (max-width: 400px) {
+      .lib-title {
+        font-size: 18px;
+      }
+      .lib-actions {
+        gap: 4px;
+      }
+      .eink-btn {
+        padding: 0 9px;
+        font-size: 12px;
+      }
+      .eink-icon-btn {
+        width: 32px;
+        height: 32px;
+      }
+    }
+
+    .web-form-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+
+    .web-search-row {
+      display: flex;
+      gap: 8px;
+    }
+
+    .checkbox-row {
+      display: flex;
+      align-items: flex-start;
+      gap: 8px;
+      font-size: 12px;
+      line-height: 1.45;
+      color: var(--eink-ink-muted);
+      cursor: pointer;
+    }
+
+    .checkbox-row input[type="checkbox"] {
+      margin-top: 2px;
+      accent-color: var(--eink-ink);
+      width: 15px;
+      height: 15px;
+      flex-shrink: 0;
+    }
+
+    .web-hint {
+      font-size: 11.5px;
+      line-height: 1.45;
+      color: var(--eink-ink-muted);
+    }
+
+    .web-status {
+      font-size: 12px;
+      line-height: 1.45;
+      padding: 8px 10px;
+      border-radius: 7px;
+      border: 1.2px solid var(--eink-border-soft);
+      background: var(--eink-surface);
+      color: var(--eink-ink);
+      display: none;
+    }
+
+    .web-status.show {
+      display: block;
+    }
+
+    .web-status.error {
+      border-color: var(--eink-border);
+      font-weight: 600;
+    }
+
+    .web-result-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      max-height: 220px;
+      overflow-y: auto;
+      padding-right: 2px;
+    }
+
+    .web-result-item {
+      border: 1.2px solid var(--eink-border-soft);
+      border-radius: 7px;
+      padding: 9px 10px;
+      background: var(--eink-surface);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      cursor: pointer;
+      text-align: left;
+      color: var(--eink-ink);
+      font-family: inherit;
+    }
+
+    .web-result-item:active {
+      background: var(--eink-inverse-bg);
+      color: var(--eink-inverse-ink);
+    }
+
+    .web-result-item:active .web-result-snippet {
+      color: var(--eink-inverse-ink);
+      opacity: 0.85;
+    }
+
+    .web-result-title {
+      font-size: 13px;
+      font-weight: 700;
+      line-height: 1.3;
+    }
+
+    .web-result-snippet {
+      font-size: 11.5px;
+      line-height: 1.4;
+      color: var(--eink-ink-muted);
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+
+    .web-panel {
+      display: none;
+      flex-direction: column;
+      gap: 11px;
+    }
+
+    .web-panel.active {
+      display: flex;
+    }
+
+    #webImportModal .eink-modal {
+      max-width: 440px;
+      max-height: 90%;
+    }
+
+    .opds-connect-row {
+      display: flex;
+      gap: 6px;
+      align-items: stretch;
+    }
+
+    .opds-connect-row .eink-input {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .opds-presets {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .opds-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 5px 9px;
+      border-radius: 999px;
+      border: 1.2px solid var(--eink-border-soft);
+      background: var(--eink-surface);
+      color: var(--eink-ink);
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+      font-family: inherit;
+    }
+
+    .opds-chip:active {
+      background: var(--eink-inverse-bg);
+      color: var(--eink-inverse-ink);
+    }
+
+    .opds-chip-del {
+      font-size: 11px;
+      opacity: 0.7;
+      padding: 0 2px;
+      cursor: pointer;
+    }
+
+    .opds-nav-bar {
+      display: none;
+      flex-direction: column;
+      gap: 6px;
+      padding: 8px 9px;
+      border-radius: 8px;
+      border: 1.2px solid var(--eink-border-soft);
+      background: var(--eink-surface);
+    }
+
+    .opds-nav-bar.show {
+      display: flex;
+    }
+
+    .opds-nav-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+
+    .opds-nav-btns {
+      display: flex;
+      gap: 4px;
+      flex-shrink: 0;
+    }
+
+    .opds-mini-btn {
+      padding: 4px 8px;
+      border-radius: 6px;
+      border: 1.2px solid var(--eink-border);
+      background: var(--eink-bg);
+      color: var(--eink-ink);
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+      font-family: inherit;
+      white-space: nowrap;
+    }
+
+    .opds-mini-btn:disabled {
+      opacity: 0.42;
+      cursor: default;
+    }
+
+    .opds-mini-btn:active:not(:disabled) {
+      background: var(--eink-inverse-bg);
+      color: var(--eink-inverse-ink);
+    }
+
+    .opds-crumb {
+      font-size: 11.5px;
+      font-weight: 700;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      flex: 1;
+      text-align: right;
+    }
+
+    .opds-search-bar {
+      display: none;
+      gap: 6px;
+    }
+
+    .opds-search-bar.show {
+      display: flex;
+    }
+
+    .opds-list {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      max-height: 250px;
+      overflow-y: auto;
+      padding-right: 2px;
+    }
+
+    .opds-item {
+      border: 1.2px solid var(--eink-border-soft);
+      border-radius: 7px;
+      padding: 9px 10px;
+      background: var(--eink-surface);
+      display: flex;
+      align-items: flex-start;
+      gap: 9px;
+      cursor: pointer;
+      text-align: left;
+      color: var(--eink-ink);
+      font-family: inherit;
+      width: 100%;
+    }
+
+    .opds-item:active {
+      background: var(--eink-inverse-bg);
+      color: var(--eink-inverse-ink);
+    }
+
+    .opds-item:active .opds-item-meta,
+    .opds-item:active .opds-item-badge {
+      color: var(--eink-inverse-ink);
+      border-color: currentColor;
+      opacity: 0.85;
+    }
+
+    .opds-item-icon {
+      width: 28px;
+      height: 28px;
+      border-radius: 6px;
+      border: 1.2px solid var(--eink-border-soft);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      font-size: 13px;
+      background: var(--eink-bg);
+      color: var(--eink-ink);
+    }
+
+    .opds-item-body {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+
+    .opds-item-title {
+      font-size: 13px;
+      font-weight: 700;
+      line-height: 1.3;
+      word-break: break-word;
+    }
+
+    .opds-item-meta {
+      font-size: 11.2px;
+      line-height: 1.38;
+      color: var(--eink-ink-muted);
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+
+    .opds-item-right {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+      gap: 4px;
+      flex-shrink: 0;
+    }
+
+    .opds-item-badge {
+      font-size: 9.5px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      padding: 2px 5px;
+      border: 1px solid var(--eink-border-soft);
+      border-radius: 4px;
+      white-space: nowrap;
+    }
+
+    .opds-item-badge.saved {
+      background: var(--eink-inverse-bg);
+      color: var(--eink-inverse-ink);
+      border-color: var(--eink-border);
+    }
+
+    .opds-details {
+      border: 1.1px dashed var(--eink-border-soft);
+      border-radius: 7px;
+      padding: 7px 10px;
+      background: var(--eink-bg);
+      font-size: 11.5px;
+    }
+
+    .opds-details summary {
+      cursor: pointer;
+      font-weight: 600;
+      color: var(--eink-ink-muted);
+      list-style: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+
+    .opds-details summary::-webkit-details-marker {
+      display: none;
+    }
+
+    .opds-details[open] summary {
+      margin-bottom: 8px;
+      color: var(--eink-ink);
+    }
+
+    .opds-log-box {
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 10.5px;
+      line-height: 1.48;
+      background: var(--eink-surface);
+      border: 1px solid var(--eink-border-soft);
+      border-radius: 6px;
+      padding: 7px 8px;
+      max-height: 120px;
+      overflow-y: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
+      user-select: text;
+      color: var(--eink-ink);
+    }
+
+    .opds-ext-action {
+      display: none;
+      gap: 6px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+
+    .opds-ext-action.show {
+      display: flex;
+    }
+  </style>
+</head>
+<body>
+
+  <div class="stage" id="stage">
+    <!-- Khung vỏ phần cứng máy đọc sách -->
+    <div class="ereader-device" id="ereaderDevice">
+      <!-- Nút nguồn trên đỉnh máy -->
+      <button class="hw-power-btn" id="hwPowerBtn" type="button" title="Chế độ ngủ / Đánh thức (Power)"></button>
+
+      <!-- Nút bấm cứng lật trang bên cạnh phải -->
+      <div class="hw-side-buttons">
+        <button class="hw-btn" id="hwPrevBtn" type="button" title="Trang trước (Phím cứng)"></button>
+        <button class="hw-btn" id="hwNextBtn" type="button" title="Trang tiếp (Phím cứng)"></button>
+      </div>
+
+      <!-- Màn hình E-Ink chính -->
+      <main class="eink-screen" id="einkScreen" data-theme="paper">
+
+        <!-- Các lớp phủ quang học giả lập E-Ink thật -->
+        <div class="eink-grain-overlay" id="grainOverlay"></div>
+        <div class="eink-warmth-overlay" id="warmthOverlay"></div>
+        <div class="eink-brightness-overlay" id="brightnessOverlay"></div>
+
+        <!-- Thanh trạng thái hệ thống InkRead OS -->
+        <header class="os-statusbar" id="osStatusbar">
+          <div class="status-group">
+            <span id="osClock">22:30</span>
+            <span>•</span>
+            <span id="osModeLabel">E-Ink 300 PPI</span>
+          </div>
+          <div class="status-group">
+            <button id="quickRefreshBtn" type="button" title="Làm mới mực E-Ink" style="background:none;border:none;color:inherit;cursor:pointer;display:flex;align-items:center;padding:2px;">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
+            </button>
+            <button id="quickLightBtn" type="button" title="Đèn nền & Độ ấm" style="background:none;border:none;color:inherit;cursor:pointer;display:flex;align-items:center;padding:2px;">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>
+            </button>
+            <button id="quickSleepBtn" type="button" title="Chế độ ngủ" style="background:none;border:none;color:inherit;cursor:pointer;display:flex;align-items:center;padding:2px;">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>
+            </button>
+            <div class="battery-icon" title="Pin E-Reader">
+              <span id="batteryText">84%</span>
+              <div class="battery-shell"><div class="battery-fill" id="batteryFill"></div></div>
+            </div>
+          </div>
+        </header>
+
+        <!-- ================================================================
+             MÀN HÌNH 1: THƯ VIỆN / KỆ SÁCH (LIBRARY VIEW)
+             ================================================================ -->
+        <section class="view active" id="libraryView">
+          <div class="lib-header">
+            <h1 class="lib-title">Thư viện</h1>
+            <div class="lib-actions">
+              <button class="eink-btn" id="openWebImportBtn" type="button" title="Kết nối Web &amp; Tủ OPDS">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+                <span>Web</span>
+              </button>
+              <button class="eink-btn primary" id="importFileBtn" type="button" title="Nạp file sách từ máy">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                <span>File</span>
+              </button>
+              <button class="eink-icon-btn" id="openPasteModalBtn" type="button" title="Dán văn bản / Tạo sách mới">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+              </button>
+              <button class="eink-icon-btn" id="toggleFullscreenBtn" type="button" title="Bật/Tắt khung máy đọc sách">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+              </button>
+              <input type="file" id="fileInput" accept=".txt,.md,.markdown,.html,.htm,.epub" hidden />
+            </div>
+          </div>
+
+          <div class="lib-toolbar">
+            <input type="search" class="search-input" id="searchInput" placeholder="Tìm tên sách hoặc tác giả..." />
+          </div>
+
+          <div class="lib-content">
+            <div class="lib-section-label">
+              <span id="libCountLabel">KỆ SÁCH CỦA BẠN (0)</span>
+              <span>.TXT • .MD • .EPUB</span>
+            </div>
+            <div class="book-grid" id="bookGrid"></div>
+          </div>
+
+          <nav class="lib-footer" aria-label="Điều hướng thư viện">
+            <button class="lib-tab active" type="button" data-lib-tab="all">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+              <span>Kệ sách</span>
+            </button>
+            <button class="lib-tab" type="button" data-lib-tab="reading">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>
+              <span>Đang đọc</span>
+            </button>
+            <button class="lib-tab" type="button" data-sheet="lightSheet">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/></svg>
+              <span>Đèn &amp; Nền</span>
+            </button>
+          </nav>
+        </section>
+
+        <!-- ================================================================
+             MÀN HÌNH 2: ĐỌC SÁCH PHÂN TRANG E-INK (READER VIEW)
+             ================================================================ -->
+        <section class="view" id="readerView">
+          <div class="reader-stage">
+            <div class="bookmark-ribbon" id="bookmarkRibbon" title="Bỏ đánh dấu trang">
+              <svg width="22" height="34" viewBox="0 0 22 34" fill="currentColor">
+                <path d="M0 0h22v34l-11-8-11 8V0z"/>
+              </svg>
+            </div>
+
+            <div class="tap-zones">
+              <div class="tap-zone" id="zonePrev" title="Trang trước"></div>
+              <div class="tap-zone" id="zoneMenu" title="Mở thanh công cụ"></div>
+              <div class="tap-zone" id="zoneNext" title="Trang tiếp"></div>
+            </div>
+
+            <div class="page-viewport" id="pageViewport">
+              <div class="page-mask" id="pageMask">
+                <article class="page-flow" id="pageFlow"></article>
+              </div>
+            </div>
+
+            <footer class="reader-footer">
+              <span class="reader-footer-title" id="footerBookTitle">Tên sách</span>
+              <span id="footerPageInfo">Trang 1 / 1</span>
+              <span>•</span>
+              <span id="footerPercent">0%</span>
+            </footer>
+
+            <div class="reader-hud-top" id="readerHudTop">
+              <button class="eink-icon-btn" id="backToLibBtn" type="button" title="Quay về Thư viện">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+              </button>
+              <div class="hud-book-title" id="hudBookTitle">Tên sách</div>
+              <button class="eink-icon-btn" id="toggleBookmarkBtn" type="button" title="Đánh dấu trang này">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>
+              </button>
+            </div>
+
+            <div class="reader-hud-bottom" id="readerHudBottom">
+              <div class="scrubber-row">
+                <span id="scrubCurrent">1</span>
+                <input type="range" class="eink-slider" id="pageScrubber" min="1" max="1" value="1" />
+                <span id="scrubTotal">1</span>
+              </div>
+              <div class="hud-actions-grid">
+                <button class="hud-action-btn" type="button" data-sheet="tocSheet">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
+                  <span>Mục lục</span>
+                </button>
+                <button class="hud-action-btn" type="button" data-sheet="typoSheet">
+                  <span style="font-family:'Literata',serif;font-size:15px;font-weight:700;line-height:1;">Aa</span>
+                  <span>Kiểu chữ</span>
+                </button>
+                <button class="hud-action-btn" type="button" data-sheet="lightSheet">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/></svg>
+                  <span>Đèn nền</span>
+                </button>
+                <button class="hud-action-btn" type="button" id="hudRefreshBtn">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
+                  <span>Làm mới</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ================================================================
+             CÁC BẢNG CÀI ĐẶT TRƯỢT LÊN (TYPOGRAPHY / ĐÈN NỀN / MỤC LỤC)
+             ================================================================ -->
+        <div class="eink-sheet" id="typoSheet">
+          <div class="sheet-header">
+            <span>Kiểu chữ &amp; Bố cục trang</span>
+            <button class="eink-icon-btn" type="button" data-close-sheet style="width:28px;height:28px;">✕</button>
+          </div>
+          <div class="sheet-body">
+            <div class="control-group">
+              <div class="control-label"><span>Phông chữ</span></div>
+              <div class="pill-row">
+                <button class="pill-btn active" type="button" data-font="'Literata', Georgia, serif" style="font-family:'Literata',serif;">Literata</button>
+                <button class="pill-btn" type="button" data-font="'Lora', Georgia, serif" style="font-family:'Lora',serif;">Lora</button>
+                <button class="pill-btn" type="button" data-font="'Inter', -apple-system, sans-serif">Sans</button>
+                <button class="pill-btn" type="button" data-font="'JetBrains Mono', monospace" style="font-family:'JetBrains Mono',monospace;">Mono</button>
+              </div>
+            </div>
+
+            <div class="control-group">
+              <div class="control-label">
+                <span>Cỡ chữ</span>
+                <span class="val" id="fontSizeVal">18px</span>
+              </div>
+              <input type="range" class="eink-slider" id="fontSizeSlider" min="13" max="28" step="1" value="18" />
+            </div>
+
+            <div class="control-group">
+              <div class="control-label">
+                <span>Giãn dòng</span>
+                <span class="val" id="lineHeightVal">1.68</span>
+              </div>
+              <input type="range" class="eink-slider" id="lineHeightSlider" min="1.25" max="2.2" step="0.05" value="1.68" />
+            </div>
+
+            <div class="control-group">
+              <div class="control-label"><span>Lề trang</span></div>
+              <div class="pill-row cols-3">
+                <button class="pill-btn" type="button" data-margin="14">Hẹp</button>
+                <button class="pill-btn active" type="button" data-margin="24">Vừa</button>
+                <button class="pill-btn" type="button" data-margin="34">Rộng</button>
+              </div>
+            </div>
+
+            <div class="control-group">
+              <div class="control-label"><span>Căn lề văn bản</span></div>
+              <div class="pill-row cols-2">
+                <button class="pill-btn active" type="button" data-align="justify">Căn đều</button>
+                <button class="pill-btn" type="button" data-align="left">Căn trái</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="eink-sheet" id="lightSheet">
+          <div class="sheet-header">
+            <span>Đèn nền &amp; Màn hình E-Ink</span>
+            <button class="eink-icon-btn" type="button" data-close-sheet style="width:28px;height:28px;">✕</button>
+          </div>
+          <div class="sheet-body">
+            <div class="control-group">
+              <div class="control-label"><span>Tông màu giấy</span></div>
+              <div class="pill-row">
+                <button class="pill-btn active" type="button" data-theme-pick="paper">E-Ink</button>
+                <button class="pill-btn" type="button" data-theme-pick="sepia">Giấy cũ</button>
+                <button class="pill-btn" type="button" data-theme-pick="pure">Trắng</button>
+                <button class="pill-btn" type="button" data-theme-pick="dark">Ban đêm</button>
+              </div>
+            </div>
+
+            <div class="control-group">
+              <div class="control-label">
+                <span>Độ sáng đèn nền</span>
+                <span class="val" id="brightnessVal">100%</span>
+              </div>
+              <input type="range" class="eink-slider" id="brightnessSlider" min="35" max="100" step="1" value="100" />
+            </div>
+
+            <div class="control-group">
+              <div class="control-label">
+                <span>Đèn vàng ấm (Amber)</span>
+                <span class="val" id="warmthVal">20%</span>
+              </div>
+              <input type="range" class="eink-slider" id="warmthSlider" min="0" max="100" step="1" value="20" />
+            </div>
+
+            <div class="control-group">
+              <div class="control-label"><span>Chớp làm mới mực (Full Refresh)</span></div>
+              <div class="pill-row">
+                <button class="pill-btn" type="button" data-refresh-freq="0">Tắt</button>
+                <button class="pill-btn" type="button" data-refresh-freq="1">Mỗi trang</button>
+                <button class="pill-btn active" type="button" data-refresh-freq="5">5 trang</button>
+                <button class="pill-btn" type="button" data-refresh-freq="10">10 trang</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="eink-sheet" id="tocSheet">
+          <div class="sheet-header">
+            <span>Mục lục &amp; Dấu trang</span>
+            <button class="eink-icon-btn" type="button" data-close-sheet style="width:28px;height:28px;">✕</button>
+          </div>
+          <div class="sheet-body" style="gap:10px;">
+            <div class="pill-row cols-2">
+              <button class="pill-btn active" type="button" id="tabChaptersBtn">Mục lục chương</button>
+              <button class="pill-btn" type="button" id="tabBookmarksBtn">Trang đã lưu</button>
+            </div>
+            <div id="tocListContainer"></div>
+          </div>
+        </div>
+
+        <!-- ================================================================
+             MODAL DÁN VĂN BẢN / TẠO SÁCH THỦ CÔNG
+             ================================================================ -->
+        <div class="modal-backdrop" id="pasteModal">
+          <div class="eink-modal">
+            <div class="sheet-header">
+              <span>Tạo sách từ văn bản</span>
+              <button class="eink-icon-btn" id="closePasteModalBtn" type="button" style="width:28px;height:28px;">✕</button>
+            </div>
+            <div class="modal-body">
+              <input type="text" class="eink-input" id="pasteTitleInput" placeholder="Tên cuốn sách..." />
+              <input type="text" class="eink-input" id="pasteAuthorInput" placeholder="Tác giả (không bắt buộc)..." />
+              <textarea class="eink-textarea" id="pasteContentInput" placeholder="Dán nội dung sách vào đây (dùng # Tên chương để tự tạo mục lục)..."></textarea>
+            </div>
+            <div class="modal-footer">
+              <button class="eink-btn" id="cancelPasteBtn" type="button">Hủy</button>
+              <button class="eink-btn primary" id="savePasteBookBtn" type="button">Lưu vào kệ</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- ================================================================
+             MODAL NẠP SÁCH TỪ WEB (TỦ OPDS / URL / TÌM TRỰC TUYẾN)
+             ================================================================ -->
+        <div class="modal-backdrop" id="webImportModal">
+          <div class="eink-modal">
+            <div class="sheet-header">
+              <span>Kết nối Web &amp; Tủ OPDS</span>
+              <button class="eink-icon-btn" id="closeWebModalBtn" type="button" style="width:28px;height:28px;">✕</button>
+            </div>
+            <div class="modal-body">
+              <div class="pill-row cols-3">
+                <button class="pill-btn active" id="webTabOpdsBtn" type="button">Tủ OPDS</button>
+                <button class="pill-btn" id="webTabUrlBtn" type="button">Link URL</button>
+                <button class="pill-btn" id="webTabSearchBtn" type="button">Tìm sách</button>
+              </div>
+
+              <!-- Tab 1: Duyệt & kết nối trực tiếp Tủ sách OPDS -->
+              <div class="web-panel active" id="webPanelOpds">
+                <div class="opds-connect-row">
+                  <input type="url" class="eink-input" id="opdsUrlInput" value="https://tangthu.pages.dev/opds" placeholder="https://tangthu.pages.dev/opds hoặc link .xml/.json" autocomplete="off" />
+                  <button class="eink-btn primary" id="opdsConnectBtn" type="button" style="height:38px;">Kết nối</button>
+                </div>
+
+                <div class="opds-presets" id="opdsSavedList"></div>
+
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                  <label class="checkbox-row" style="align-items:center;">
+                    <input type="checkbox" id="opdsUseProxy" checked />
+                    <span>Vượt CORS tự động (đa Proxy)</span>
+                  </label>
+                  <label class="checkbox-row" style="align-items:center;">
+                    <input type="checkbox" id="opdsAutoOpen" checked />
+                    <span>Đọc ngay khi tải xong</span>
+                  </label>
+                </div>
+
+                <div class="opds-nav-bar" id="opdsNavBar">
+                  <div class="opds-nav-top">
+                    <div class="opds-nav-btns">
+                      <button class="opds-mini-btn" id="opdsBackBtn" type="button">← Lùi</button>
+                      <button class="opds-mini-btn" id="opdsHomeBtn" type="button">Gốc</button>
+                      <button class="opds-mini-btn" id="opdsRefreshBtn" type="button">⟳</button>
+                      <button class="opds-mini-btn" id="opdsSaveShelfBtn" type="button" title="Lưu tủ sách này">★ Lưu</button>
+                    </div>
+                    <div class="opds-crumb" id="opdsCurrentTitle">Danh mục</div>
+                  </div>
+                  <input type="text" class="eink-input" id="opdsFilterInput" placeholder="Lọc nhanh tên sách / tác giả / tủ trong danh sách..." style="height:32px;font-size:12px;" />
+                </div>
+
+                <div class="opds-search-bar" id="opdsSearchBar">
+                  <input type="text" class="eink-input" id="opdsSearchInput" placeholder="Tìm kiếm trực tiếp trên server OPDS..." style="height:34px;font-size:12.5px;" />
+                  <button class="eink-btn primary" id="opdsSearchBtn" type="button" style="height:34px;">Tìm</button>
+                </div>
+
+                <div class="web-status" id="opdsStatus"></div>
+                <div class="opds-ext-action" id="opdsExternalAction"></div>
+
+                <div class="opds-list" id="opdsResults"></div>
+
+                <details class="opds-details" id="opdsLogDetails">
+                  <summary>
+                    <span>Nhật ký kết nối &amp; dò manifest</span>
+                    <span id="opdsLogCount">0 bước</span>
+                  </summary>
+                  <div class="opds-log-box" id="opdsLogText">Chưa có phiên kết nối nào. Nhấn "Kết nối" để bắt đầu.</div>
+                </details>
+
+                <details class="opds-details">
+                  <summary>
+                    <span>Tùy chọn nâng cao (Proxy riêng / Dán XML-JSON)</span>
+                    <span>▾</span>
+                  </summary>
+                  <div style="display:flex;flex-direction:column;gap:8px;">
+                    <input type="url" class="eink-input" id="webCustomProxyInput" placeholder="Proxy riêng (VD: https://worker.example.com/?url={URL})" style="height:34px;font-size:12px;" />
+                    <p class="web-hint">Nếu trang web chặn mọi proxy công cộng, hãy mở trang bằng trình duyệt → lưu hoặc copy nội dung file <strong>.xml / .json</strong> danh mục rồi nạp tại đây:</p>
+                    <textarea class="eink-textarea" id="opdsRawInput" placeholder="Dán nội dung OPDS XML (<feed>...) hoặc Catalog JSON ({...}) vào đây..." style="min-height:76px;font-size:12px;"></textarea>
+                    <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                      <button class="eink-btn primary" id="opdsParseRawBtn" type="button" style="height:32px;font-size:12px;">Đọc danh mục đã dán</button>
+                      <button class="eink-btn" id="opdsFileBtn" type="button" style="height:32px;font-size:12px;">Chọn file .xml/.json</button>
+                      <button class="eink-btn" id="opdsOpenExternalBtn" type="button" style="height:32px;font-size:12px;">Mở web gốc ↗</button>
+                      <input type="file" id="opdsFileInput" accept=".xml,.opds,.atom,.json,.txt" hidden />
+                    </div>
+                  </div>
+                </details>
+              </div>
+
+              <!-- Tab 2: Tải file hoặc bài viết từ link URL -->
+              <div class="web-panel" id="webPanelUrl">
+                <input type="url" class="eink-input" id="webUrlInput" placeholder="https://example.com/sach.epub hoặc link bài viết..." autocomplete="off" />
+                <div class="web-form-row">
+                  <input type="text" class="eink-input" id="webCustomTitle" placeholder="Tên sách (tự động)" />
+                  <input type="text" class="eink-input" id="webCustomAuthor" placeholder="Tác giả (tự động)" />
+                </div>
+                <label class="checkbox-row">
+                  <input type="checkbox" id="webUseProxy" checked />
+                  <span>Tự động dùng đa Proxy dự phòng nếu trang web chặn tải trực tiếp (CORS)</span>
+                </label>
+                <p class="web-hint">
+                  Hỗ trợ link trực tiếp tệp <strong>.txt</strong>, <strong>.md</strong>, <strong>.epub</strong>, <strong>.html</strong> hoặc link bài báo. Nếu dán link tủ sách OPDS / <em>tangthu.pages.dev</em>, app sẽ tự chuyển sang tab <strong>Tủ OPDS</strong>.
+                </p>
+                <div class="web-status" id="webUrlStatus"></div>
+              </div>
+
+              <!-- Tab 3: Tìm nhanh văn học & bài viết tiếng Việt (Wikisource / Wikipedia) -->
+              <div class="web-panel" id="webPanelSearch">
+                <div class="pill-row cols-2">
+                  <button class="pill-btn active" type="button" data-websource="vi.wikisource.org">Wikisource (Sách)</button>
+                  <button class="pill-btn" type="button" data-websource="vi.wikipedia.org">Wikipedia (Bài viết)</button>
+                </div>
+                <div class="web-search-row">
+                  <input type="text" class="eink-input" id="webSearchInput" placeholder="Ví dụ: Truyện Kiều, Chí Phèo..." />
+                  <button class="eink-btn primary" id="webSearchGoBtn" type="button" style="height:38px;">Tìm</button>
+                </div>
+                <div class="web-status" id="webSearchStatus"></div>
+                <div class="web-result-list" id="webSearchResults"></div>
+              </div>
+            </div>
+            <div class="modal-footer">
+              <button class="eink-btn" id="cancelWebBtn" type="button">Đóng</button>
+              <button class="eink-btn primary" id="fetchWebBookBtn" type="button">Tải &amp; Lưu sách</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- ================================================================
+             MODAL XÁC NHẬN XÓA SÁCH
+             ================================================================ -->
+        <div class="modal-backdrop" id="confirmModal">
+          <div class="eink-modal" style="max-width:320px;">
+            <div class="sheet-header">
+              <span>Xóa sách khỏi kệ?</span>
+            </div>
+            <div class="modal-body">
+              <p id="confirmMessage" style="font-size:13.5px;line-height:1.5;">Bạn có chắc muốn xóa cuốn sách này không?</p>
+            </div>
+            <div class="modal-footer">
+              <button class="eink-btn" id="confirmCancelBtn" type="button">Giữ lại</button>
+              <button class="eink-btn primary" id="confirmOkBtn" type="button">Xóa sách</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Màn hình chờ chế độ ngủ (Screensaver) -->
+        <div class="sleep-screen" id="sleepScreen">
+          <div style="font-size:11px;font-weight:700;letter-spacing:0.2em;text-transform:uppercase;color:var(--eink-ink-muted);">
+            INKREAD E-INK • ĐANG NGỦ
+          </div>
+          <div style="display:flex;flex-direction:column;align-items:center;gap:14px;">
+            <div class="sleep-art">
+              <svg width="64" height="64" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/>
+                <path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/>
+              </svg>
+            </div>
+            <p class="sleep-quote" id="sleepQuote">
+              “Một căn phòng không có sách chẳng khác nào một cơ thể không có linh hồn.”
+            </p>
+            <span id="sleepAuthor" style="font-size:12px;color:var(--eink-ink-muted);">— Marcus Tullius Cicero</span>
+          </div>
+          <div class="sleep-hint">Chạm vào màn hình để đánh thức</div>
+        </div>
+
+        <!-- Thông báo Toast -->
+        <div class="eink-toast" id="toast"></div>
+      </main>
+
+      <!-- Phần cằm dưới vỏ máy đọc sách -->
+      <div class="device-chin">
+        <span class="power-led"></span>
+        <span>INKREAD PAPER</span>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    /**
+     * ==========================================================================
+     * INKREAD OS — E-INK E-READER SIMULATOR ENGINE
+     * Đơn file tự vận hành, lưu trữ LocalStorage, phân trang đa cột chuẩn xác,
+     * đọc .TXT / .MD / .HTML / .EPUB, kết nối Web & Tủ OPDS (tangthu.pages.dev).
+     * ==========================================================================
+     */
+    (function () {
+      'use strict';
+
+      /* ------------------------------------------------------------------------
+         1. KHO SÁCH MẪU TIẾNG VIỆT CÓ SẴN
+         ------------------------------------------------------------------------ */
+      const SAMPLE_BOOKS = [
+        {
+          id: 'sample-doc-cham',
+          title: 'Nghệ Thuật Đọc Chậm Giữa Kỷ Nguyên Số',
+          author: 'Tản Văn InkRead',
+          tag: 'CHUYÊN KHẢO',
+          pattern: 'pattern-frame',
+          progress: 0,
+          currentPage: 0,
+          bookmarks: [],
+          content: `# Chương 1: Vì sao đôi mắt mệt mỏi trước màn hình phát sáng?
+
+Mỗi ngày, chúng ta trượt ngón tay qua hàng trăm mét nội dung trên màn hình điện thoại. Tin nhắn bật lên, thông báo nhấp nháy, những dòng tiêu đề vội vã kéo sự chú ý của ta đi từ góc này sang góc khác. Giữa dòng chảy liên tục ấy, việc ngồi yên lặng để đọc trọn vẹn một chương sách bỗng trở thành một điều xa xỉ.
+
+Màn hình điện tử thông thường hoạt động bằng cách chiếu thẳng ánh sáng từ phía sau xuyên qua các điểm ảnh vào mắt người nhìn. Ngược lại, công nghệ giấy mực điện tử E-Ink sử dụng hàng triệu vi nang chứa các hạt sắc tố đen và trắng lơ lửng. Khi có điện tích, các hạt đen nổi lên tạo thành nét chữ sắc sảo hệt như mực in trên trang giấy thật.
+
+> “Đọc chậm không phải là đọc ít đi, mà là cho phép từng câu chữ kịp lắng xuống trong tâm trí trước khi lật sang trang mới.”
+
+Khi không còn những thanh thông báo đỏ rực hay cám dỗ chuyển sang ứng dụng khác, nhịp thở của người đọc tự nhiên chậm lại. Một trang sách hiện ra trọn vẹn trong khung hình, không cần cuộn mãi không dừng, chỉ cần một cú chạm nhẹ để lật trang.
+
+# Chương 2: Sự tĩnh lặng của một trang giấy đơn sắc
+
+Nhiều người từng thắc mắc: tại sao một chiếc máy đọc sách chỉ hiển thị hai màu đen trắng lại có sức hấp dẫn bền bỉ đến vậy? Câu trả lời nằm ở chính sự tối giản của nó.
+
+Khi thế giới xung quanh tràn ngập màu sắc sặc sỡ để tranh giành sự chú ý, một không gian đơn sắc với vân giấy dịu nhẹ lại trở thành chốn trú ẩn bình yên cho đôi mắt. Không có hiệu ứng chuyển động thừa thãi, không có video tự phát — chỉ còn lại bạn, con chữ và trí tưởng tượng của riêng mình.
+
+Bạn có thể thử điều chỉnh cỡ chữ, giãn dòng hoặc bật thêm chút đèn vàng ấm áp ở thanh công cụ phía trên. Mọi thay đổi đều nhằm phục vụ một mục đích duy nhất: biến thiết bị trong tay bạn thành một cuốn sách giấy thực thụ, nhẹ nhàng và không gây mỏi mắt dù đọc vào lúc nửa đêm.
+
+# Chương 3: Xây dựng thói quen đọc 20 phút mỗi tối
+
+Không cần đặt mục tiêu đọc năm mươi cuốn sách một năm nếu điều đó biến việc đọc thành áp lực. Hãy bắt đầu bằng hai mươi phút trước khi đi ngủ. Đặt điện thoại ở chế độ im lặng, bật ánh sáng vàng dịu ở mức 35% đến 50%, và mở cuốn sách bạn đang đọc dở.
+
+Chỉ sau hai tuần, bạn sẽ nhận ra giấc ngủ đến êm ái hơn rất nhiều. Những câu chuyện hay không làm ta thao thức theo kiểu căng thẳng của mạng xã hội; chúng nhẹ nhàng khép lại một ngày dài đầy bộn bề.
+
+Bạn cũng có thể nhấn nút "File" ngoài thư viện để đưa các tệp truyện .TXT, .MD hoặc sách điện tử .EPUB từ máy của mình vào đây, hoặc bấm nút "Web" để kết nối tủ sách OPDS như Tàng Thư.`
+        },
+        {
+          id: 'sample-ben-song',
+          title: 'Ánh Đèn Khuya Trên Bến Sông Hậu',
+          author: 'Nguyễn Minh An',
+          tag: 'TRUYỆN NGẮN',
+          pattern: 'pattern-dark',
+          progress: 0,
+          currentPage: 0,
+          bookmarks: [],
+          content: `# Phần I: Chuyến đò chiều muộn
+
+Chiều cuối năm, gió từ mặt sông Hậu thổi lên mang theo mùi phù sa ẩm mát và hương khói bếp nhà ai ven bờ. Bến đò ngang nhỏ xíu nằm nép mình dưới tán cây bần già, nơi những chùm bông trắng li ti thỉnh thoảng rơi xuống mặt nước loang tròn.
+
+Huy đứng dựa vào lan can gỗ đã bạc màu nắng gió, tay ôm chặt chiếc ba lô vải cũ. Đã ba năm kể từ ngày cậu rời xóm nhỏ lên thành phố làm việc. Con đường đất đỏ ngày trước nay đã tráng nhựa phẳng phiu, hàng đèn đường mới dựng lên sáng trưng, nhưng tiếng máy ghe nổ giòn giã ngoài giữa dòng thì vẫn y hệt như ký ức thuở nhỏ.
+
+Ông Bảy lái đò nhận ra cậu ngay khi ánh đèn măng-xông vừa hắt qua khuôn mặt rám nắng:
+
+— Ủa, thằng Huy về rồi hả con? Năm nay về sớm hơn mọi bận nghen!
+
+Huy cười hiền, bước xuống mũi đò chao nhẹ:
+
+— Dạ chú Bảy. Con tranh thủ xong việc là bắt xe về liền, nhớ mùi nước mắm kho quẹt của má quá rồi chú ơi.
+
+# Phần II: Ngọn đèn nơi hiên nhà
+
+Con đò rẽ nước sang bờ bên kia mất chừng mười phút. Mặt sông lúc này đã sẫm lại thành một tấm gương đen bóng, phản chiếu những vệt sáng vàng run rẩy từ các chiếc ghe thương hồ neo đậu chờ con nước sáng mai.
+
+Bước dọc theo con rạch nhỏ dẫn vào nhà, Huy nghe tiếng dế kêu râm ran trong vườn nhãn. Từ đằng xa, ánh đèn tròn vàng ấm trước hiên nhà má vẫn sáng như chưa từng tắt suốt bao năm qua. Ở quê là vậy, hễ biết con sắp về, thế nào trong bếp cũng có sẵn nồi canh chua cá linh hay nồi thịt kho tàu đang liu riu trên bếp củi.
+
+> “Đi xa mấy rồi người ta cũng nhận ra, nơi yên bình nhất không phải là thành phố rực rỡ ánh đèn cao áp, mà là một góc hiên nhỏ có người chờ cơm.”
+
+Cánh cửa gỗ kẽo kẹt mở ra. Mùi khói rơm hòa với mùi lá chanh thoang thoảng ùa ra đón lấy bước chân người trở về. Mọi mệt mỏi của suốt một năm dài bỗng tan biến, nhẹ tênh như đám lục bình trôi lững lờ ngoài bến sông.`
+        },
+        {
+          id: 'sample-ghi-chu',
+          title: 'Sổ Tay Tối Giản Cho Người Viết & Lập Trình',
+          author: 'Tập San Kỹ Thuật',
+          tag: 'GHI CHÉP',
+          pattern: 'pattern-classic',
+          progress: 0,
+          currentPage: 0,
+          bookmarks: [],
+          content: `# 1. Sự rõ ràng quan trọng hơn sự phức tạp
+
+Dù bạn đang viết một đoạn mã nguồn hay một trang tản văn, nguyên tắc tối thượng vẫn luôn giống nhau: hãy viết để người đọc hiểu ngay ở lần đầu tiên, chứ không phải để khoe khoang mình biết bao nhiêu cấu trúc cầu kỳ.
+
+Một hệ thống tốt giống như một giao diện máy đọc sách chuẩn mực — khi mọi chi tiết thừa bị lược bỏ, thứ còn lại sẽ bền bỉ theo năm tháng.
+
+# 2. Chia nhỏ vấn đề lớn thành từng trang ngắn
+
+Khi đứng trước một cuốn sách dày tám trăm trang, ta dễ cảm thấy nản lòng. Nhưng khi chỉ nhìn thấy một trang giấy trước mắt với khoảng ba trăm chữ, tâm trí cảm thấy hoàn toàn nhẹ nhõm.
+
+Mọi dự án lớn đều được hoàn thành theo đúng cách đó: tập trung trọn vẹn vào trang hiện tại, làm thật tốt nó, rồi lật sang trang tiếp theo.
+
+# 3. Mẹo sử dụng InkRead hiệu quả
+
+Bạn có thể sử dụng ứng dụng này giống hệt một chiếc máy đọc sách thực thụ:
+
+Chạm vào cạnh phải màn hình hoặc vuốt sang trái để lật trang tiếp theo. Chạm vào cạnh trái hoặc vuốt sang phải để quay lại trang trước. Chạm vào chính giữa màn hình để mở thanh công cụ chỉnh phông chữ, độ sáng, đèn vàng và mục lục.
+
+Nếu mở trên máy tính, bạn còn có thể dùng phím mũi tên Trái / Phải hoặc bấm trực tiếp hai nút cứng nằm bên hông phải của khung máy đọc sách.`
+        }
+      ];
+
+      const SLEEP_QUOTES = [
+        { q: '“Một căn phòng không có sách chẳng khác nào một cơ thể không có linh hồn.”', a: '— Marcus Tullius Cicero' },
+        { q: '“Đọc sách hay cũng giống như trò chuyện với những bộ óc tuyệt vời nhất của các thế kỷ đã qua.”', a: '— René Descartes' },
+        { q: '“Sách là phép màu độc đáo và di động mà con người từng tạo ra.”', a: '— Stephen King' },
+        { q: '“Trong thế giới ồn ào, giữ được sự tĩnh lặng bên một trang sách là một loại tự do.”', a: '— InkRead OS' }
+      ];
+
+      /* ------------------------------------------------------------------------
+         2. QUẢN LÝ TRẠNG THÁI & LƯU TRỮ LOCALSTORAGE
+         ------------------------------------------------------------------------ */
+      const STORAGE_BOOKS_KEY = 'inkread_books_v1';
+      const STORAGE_SETTINGS_KEY = 'inkread_settings_v1';
+      const STORAGE_OPDS_KEY = 'inkread_opds_shelves_v1';
+
+      const DEFAULT_OPDS_SHELVES = [
+        { name: 'Tàng Thư (/opds)', url: 'https://tangthu.pages.dev/opds', builtin: true },
+        { name: 'Standard Ebooks', url: 'https://standardebooks.org/feeds/opds', builtin: true },
+        { name: 'Gutenberg', url: 'https://www.gutenberg.org/ebooks.opds/', builtin: true }
+      ];
+
+      const DEFAULT_SETTINGS = {
+        theme: 'paper',
+        fontFamily: "'Literata', Georgia, serif",
+        fontSize: 18,
+        lineHeight: 1.68,
+        marginX: 24,
+        align: 'justify',
+        brightness: 100,
+        warmth: 20,
+        refreshFreq: 5,
+        fullscreen: false,
+        customProxyUrl: ''
+      };
+
+      const state = {
+        books: [],
+        settings: { ...DEFAULT_SETTINGS },
+        libTab: 'all',
+        searchQuery: '',
+        activeBookId: null,
+        currentPage: 0,
+        totalPages: 1,
+        pageStride: 300,
+        pageTurnCount: 0,
+        hudOpen: false,
+        activeSheet: null,
+        tocMode: 'chapters',
+        chapters: [],
+        pendingDeleteId: null,
+        webTab: 'opds',
+        webSearchSource: 'vi.wikisource.org',
+        webBusy: false,
+        opdsSavedShelves: [],
+        opdsRootUrl: '',
+        opdsCurrentUrl: '',
+        opdsCurrentTitle: '',
+        opdsCurrentEntries: [],
+        opdsSearchTemplate: '',
+        opdsHistory: [],
+        opdsFilterQuery: '',
+        opdsLogs: []
+      };
+
+      function cloneSampleBooks() {
+        return JSON.parse(JSON.stringify(SAMPLE_BOOKS));
+      }
+
+      function loadState() {
+        try {
+          const savedSettings = localStorage.getItem(STORAGE_SETTINGS_KEY);
+          if (savedSettings) {
+            state.settings = { ...DEFAULT_SETTINGS, ...JSON.parse(savedSettings) };
+          }
+          const savedBooks = localStorage.getItem(STORAGE_BOOKS_KEY);
+          if (savedBooks) {
+            const parsed = JSON.parse(savedBooks);
+            state.books = Array.isArray(parsed) && parsed.length > 0 ? parsed : cloneSampleBooks();
+          } else {
+            state.books = cloneSampleBooks();
+          }
+          const savedShelves = localStorage.getItem(STORAGE_OPDS_KEY);
+          if (savedShelves) {
+            const parsedShelves = JSON.parse(savedShelves);
+            state.opdsSavedShelves = Array.isArray(parsedShelves) ? parsedShelves : [];
+          } else {
+            state.opdsSavedShelves = [];
+          }
+        } catch (err) {
+          console.warn('Không thể đọc LocalStorage, dùng dữ liệu mặc định:', err);
+          state.books = cloneSampleBooks();
+          state.settings = { ...DEFAULT_SETTINGS };
+          state.opdsSavedShelves = [];
+        }
+      }
+
+      function saveOpdsShelves() {
+        try {
+          localStorage.setItem(STORAGE_OPDS_KEY, JSON.stringify(state.opdsSavedShelves));
+        } catch (err) {
+          console.warn('Lỗi lưu danh sách tủ OPDS:', err);
+        }
+      }
+
+      function saveBooks() {
+        try {
+          localStorage.setItem(STORAGE_BOOKS_KEY, JSON.stringify(state.books));
+        } catch (err) {
+          showToast('Bộ nhớ trình duyệt đã đầy, không thể lưu thêm sách lớn.');
+        }
+      }
+
+      function saveSettings() {
+        try {
+          localStorage.setItem(STORAGE_SETTINGS_KEY, JSON.stringify(state.settings));
+        } catch (err) {
+          console.warn('Lỗi lưu cài đặt:', err);
+        }
+      }
+
+      /* ------------------------------------------------------------------------
+         3. THAM CHIẾU DOM
+         ------------------------------------------------------------------------ */
+      const el = {
+        stage: document.getElementById('stage'),
+        einkScreen: document.getElementById('einkScreen'),
+        osStatusbar: document.getElementById('osStatusbar'),
+        osClock: document.getElementById('osClock'),
+        batteryText: document.getElementById('batteryText'),
+        batteryFill: document.getElementById('batteryFill'),
+        libraryView: document.getElementById('libraryView'),
+        readerView: document.getElementById('readerView'),
+        bookGrid: document.getElementById('bookGrid'),
+        libCountLabel: document.getElementById('libCountLabel'),
+        searchInput: document.getElementById('searchInput'),
+        fileInput: document.getElementById('fileInput'),
+        pageViewport: document.getElementById('pageViewport'),
+        pageMask: document.getElementById('pageMask'),
+        pageFlow: document.getElementById('pageFlow'),
+        footerBookTitle: document.getElementById('footerBookTitle'),
+        footerPageInfo: document.getElementById('footerPageInfo'),
+        footerPercent: document.getElementById('footerPercent'),
+        hudBookTitle: document.getElementById('hudBookTitle'),
+        readerHudTop: document.getElementById('readerHudTop'),
+        readerHudBottom: document.getElementById('readerHudBottom'),
+        pageScrubber: document.getElementById('pageScrubber'),
+        scrubCurrent: document.getElementById('scrubCurrent'),
+        scrubTotal: document.getElementById('scrubTotal'),
+        bookmarkRibbon: document.getElementById('bookmarkRibbon'),
+        toggleBookmarkBtn: document.getElementById('toggleBookmarkBtn'),
+        typoSheet: document.getElementById('typoSheet'),
+        lightSheet: document.getElementById('lightSheet'),
+        tocSheet: document.getElementById('tocSheet'),
+        tocListContainer: document.getElementById('tocListContainer'),
+        pasteModal: document.getElementById('pasteModal'),
+        webImportModal: document.getElementById('webImportModal'),
+        webTabOpdsBtn: document.getElementById('webTabOpdsBtn'),
+        webTabUrlBtn: document.getElementById('webTabUrlBtn'),
+        webTabSearchBtn: document.getElementById('webTabSearchBtn'),
+        webPanelOpds: document.getElementById('webPanelOpds'),
+        webPanelUrl: document.getElementById('webPanelUrl'),
+        webPanelSearch: document.getElementById('webPanelSearch'),
+        opdsUrlInput: document.getElementById('opdsUrlInput'),
+        opdsConnectBtn: document.getElementById('opdsConnectBtn'),
+        opdsSavedList: document.getElementById('opdsSavedList'),
+        opdsUseProxy: document.getElementById('opdsUseProxy'),
+        opdsAutoOpen: document.getElementById('opdsAutoOpen'),
+        opdsNavBar: document.getElementById('opdsNavBar'),
+        opdsBackBtn: document.getElementById('opdsBackBtn'),
+        opdsHomeBtn: document.getElementById('opdsHomeBtn'),
+        opdsRefreshBtn: document.getElementById('opdsRefreshBtn'),
+        opdsSaveShelfBtn: document.getElementById('opdsSaveShelfBtn'),
+        opdsCurrentTitle: document.getElementById('opdsCurrentTitle'),
+        opdsFilterInput: document.getElementById('opdsFilterInput'),
+        opdsSearchBar: document.getElementById('opdsSearchBar'),
+        opdsSearchInput: document.getElementById('opdsSearchInput'),
+        opdsSearchBtn: document.getElementById('opdsSearchBtn'),
+        opdsStatus: document.getElementById('opdsStatus'),
+        opdsExternalAction: document.getElementById('opdsExternalAction'),
+        opdsResults: document.getElementById('opdsResults'),
+        opdsLogDetails: document.getElementById('opdsLogDetails'),
+        opdsLogCount: document.getElementById('opdsLogCount'),
+        opdsLogText: document.getElementById('opdsLogText'),
+        webCustomProxyInput: document.getElementById('webCustomProxyInput'),
+        opdsRawInput: document.getElementById('opdsRawInput'),
+        opdsParseRawBtn: document.getElementById('opdsParseRawBtn'),
+        opdsFileBtn: document.getElementById('opdsFileBtn'),
+        opdsFileInput: document.getElementById('opdsFileInput'),
+        opdsOpenExternalBtn: document.getElementById('opdsOpenExternalBtn'),
+        webUrlInput: document.getElementById('webUrlInput'),
+        webCustomTitle: document.getElementById('webCustomTitle'),
+        webCustomAuthor: document.getElementById('webCustomAuthor'),
+        webUseProxy: document.getElementById('webUseProxy'),
+        webUrlStatus: document.getElementById('webUrlStatus'),
+        fetchWebBookBtn: document.getElementById('fetchWebBookBtn'),
+        webSearchInput: document.getElementById('webSearchInput'),
+        webSearchGoBtn: document.getElementById('webSearchGoBtn'),
+        webSearchStatus: document.getElementById('webSearchStatus'),
+        webSearchResults: document.getElementById('webSearchResults'),
+        confirmModal: document.getElementById('confirmModal'),
+        confirmMessage: document.getElementById('confirmMessage'),
+        sleepScreen: document.getElementById('sleepScreen'),
+        sleepQuote: document.getElementById('sleepQuote'),
+        sleepAuthor: document.getElementById('sleepAuthor'),
+        toast: document.getElementById('toast'),
+        fontSizeSlider: document.getElementById('fontSizeSlider'),
+        fontSizeVal: document.getElementById('fontSizeVal'),
+        lineHeightSlider: document.getElementById('lineHeightSlider'),
+        lineHeightVal: document.getElementById('lineHeightVal'),
+        brightnessSlider: document.getElementById('brightnessSlider'),
+        brightnessVal: document.getElementById('brightnessVal'),
+        warmthSlider: document.getElementById('warmthSlider'),
+        warmthVal: document.getElementById('warmthVal')
+      };
+
+      /* ------------------------------------------------------------------------
+         4. TIỆN ÍCH HIỆU ỨNG E-INK, TOAST & ĐỒNG HỒ
+         ------------------------------------------------------------------------ */
+      let toastTimer = null;
+      function showToast(msg) {
+        el.toast.textContent = msg;
+        el.toast.classList.add('show');
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => el.toast.classList.remove('show'), 2200);
+      }
+
+      function triggerEinkFlash(duration = 115) {
+        el.einkScreen.classList.add('eink-flashing');
+        setTimeout(() => {
+          el.einkScreen.classList.remove('eink-flashing');
+        }, duration);
+      }
+
+      function updateClock() {
+        const now = new Date();
+        const hh = String(now.getHours()).padStart(2, '0');
+        const mm = String(now.getMinutes()).padStart(2, '0');
+        el.osClock.textContent = `${hh}:${mm}`;
+      }
+
+      function initBatteryStatus() {
+        if (!navigator.getBattery) return;
+        try {
+          navigator.getBattery().then(battery => {
+            const syncBattery = () => {
+              const pct = Math.max(0, Math.min(100, Math.round((battery.level || 0) * 100)));
+              if (el.batteryText) el.batteryText.textContent = `${pct}%`;
+              if (el.batteryFill) el.batteryFill.style.width = `${pct}%`;
+            };
+            syncBattery();
+            battery.addEventListener('levelchange', syncBattery);
+          }).catch(() => {});
+        } catch (err) { /* bỏ qua nếu trình duyệt không hỗ trợ Battery API */ }
+      }
+
+      function escapeHtml(str) {
+        return String(str || '')
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;');
+      }
+
+      /* ------------------------------------------------------------------------
+         5. ÁP DỤNG CÀI ĐẶT GIAO DIỆN & ĐÈN NỀN
+         ------------------------------------------------------------------------ */
+      function applySettings(repaginate = false) {
+        const s = state.settings;
+        const root = document.documentElement;
+
+        el.einkScreen.setAttribute('data-theme', s.theme);
+        root.style.setProperty('--reader-font', s.fontFamily);
+        root.style.setProperty('--reader-size', s.fontSize + 'px');
+        root.style.setProperty('--reader-line-height', s.lineHeight);
+        root.style.setProperty('--reader-margin-x', s.marginX + 'px');
+        root.style.setProperty('--reader-align', s.align);
+
+        const dim = Math.max(0, Math.min(0.68, (100 - s.brightness) / 100));
+        root.style.setProperty('--frontlight-dim', dim.toFixed(2));
+
+        const warmthAlpha = (s.warmth / 100) * 0.36;
+        root.style.setProperty('--warmth-opacity', warmthAlpha.toFixed(3));
+
+        el.stage.classList.toggle('fullscreen-mode', s.fullscreen);
+
+        el.fontSizeSlider.value = s.fontSize;
+        el.fontSizeVal.textContent = s.fontSize + 'px';
+        el.lineHeightSlider.value = s.lineHeight;
+        el.lineHeightVal.textContent = Number(s.lineHeight).toFixed(2);
+        el.brightnessSlider.value = s.brightness;
+        el.brightnessVal.textContent = s.brightness + '%';
+        el.warmthSlider.value = s.warmth;
+        el.warmthVal.textContent = s.warmth + '%';
+
+        document.querySelectorAll('[data-font]').forEach(btn => {
+          btn.classList.toggle('active', btn.dataset.font === s.fontFamily);
+        });
+        document.querySelectorAll('[data-margin]').forEach(btn => {
+          btn.classList.toggle('active', Number(btn.dataset.margin) === s.marginX);
+        });
+        document.querySelectorAll('[data-align]').forEach(btn => {
+          btn.classList.toggle('active', btn.dataset.align === s.align);
+        });
+        document.querySelectorAll('[data-theme-pick]').forEach(btn => {
+          btn.classList.toggle('active', btn.dataset.themePick === s.theme);
+        });
+        document.querySelectorAll('[data-refresh-freq]').forEach(btn => {
+          btn.classList.toggle('active', Number(btn.dataset.refreshFreq) === s.refreshFreq);
+        });
+
+        saveSettings();
+
+        if (repaginate && state.activeBookId) {
+          const ratio = state.totalPages > 1 ? state.currentPage / (state.totalPages - 1) : 0;
+          requestAnimationFrame(() => {
+            layoutPages();
+            const target = Math.round(ratio * (state.totalPages - 1));
+            goToPage(target, false);
+          });
+        }
+      }
+
+      /* ------------------------------------------------------------------------
+         6. RENDER THƯ VIỆN SÁCH (LIBRARY)
+         ------------------------------------------------------------------------ */
+      function renderLibrary() {
+        const q = state.searchQuery.trim().toLowerCase();
+        const filtered = state.books.filter(b => {
+          if (state.libTab === 'reading' && (!b.progress || b.progress <= 0)) return false;
+          if (q) {
+            return b.title.toLowerCase().includes(q) || (b.author || '').toLowerCase().includes(q);
+          }
+          return true;
+        });
+
+        el.libCountLabel.textContent =
+          state.libTab === 'reading'
+            ? `SÁCH ĐANG ĐỌC (${filtered.length})`
+            : `KỆ SÁCH CỦA BẠN (${filtered.length})`;
+
+        el.bookGrid.innerHTML = '';
+
+        if (filtered.length === 0) {
+          el.bookGrid.innerHTML = `
+            <div style="grid-column:1/-1;text-align:center;padding:38px 16px;color:var(--eink-ink-muted);border:1.3px dashed var(--eink-border-soft);border-radius:8px;">
+              <p style="font-size:14px;font-weight:600;margin-bottom:6px;">Chưa có cuốn sách nào ở mục này</p>
+              <p style="font-size:12px;">Bấm "File" (.txt, .md, .epub), "Web" (Tủ OPDS) hoặc "+" để thêm sách mới.</p>
+            </div>`;
+          return;
+        }
+
+        filtered.forEach(book => {
+          const card = document.createElement('div');
+          card.className = 'book-card';
+          const pct = Math.min(100, Math.max(0, Math.round(book.progress || 0)));
+
+          card.innerHTML = `
+            <button class="book-delete-btn" type="button" title="Xóa sách" data-delete="${escapeHtml(book.id)}">✕</button>
+            <div class="book-cover ${book.pattern || 'pattern-frame'}">
+              <span class="cover-tag">${escapeHtml(book.tag || 'EBOOK')}</span>
+              <div>
+                <div class="cover-title">${escapeHtml(book.title)}</div>
+                <div class="cover-author">${escapeHtml(book.author || 'Khuyết danh')}</div>
+              </div>
+            </div>
+            <div class="book-meta">
+              <div class="book-progress-row">
+                <span>${pct === 0 ? 'Mới' : pct === 100 ? 'Đã xong' : 'Đang đọc'}</span>
+                <span>${pct}%</span>
+              </div>
+              <div class="mini-progress-track">
+                <div class="mini-progress-fill" style="width:${pct}%"></div>
+              </div>
+            </div>
+          `;
+
+          card.addEventListener('click', (e) => {
+            if (e.target.closest('[data-delete]')) {
+              e.stopPropagation();
+              askDeleteBook(book.id);
+              return;
+            }
+            openBook(book.id);
+          });
+
+          el.bookGrid.appendChild(card);
+        });
+      }
+
+      /* ------------------------------------------------------------------------
+         7. ĐỘNG CƠ PHÂN TRANG E-READER (MULTI-COLUMN PAGINATION ENGINE)
+         ------------------------------------------------------------------------ */
+      function formatBookContentToHtml(rawText) {
+        const lines = String(rawText || '').replace(/\r\n/g, '\n').split('\n');
+        let html = '';
+        let chapterIndex = 0;
+        const chapters = [];
+        let paragraphBuffer = [];
+
+        function flushParagraph() {
+          if (paragraphBuffer.length === 0) return;
+          const text = paragraphBuffer.join(' ').trim();
+          if (text) {
+            if (text.startsWith('>')) {
+              html += `<blockquote>${escapeHtml(text.replace(/^>\s*/, ''))}</blockquote>`;
+            } else if (text.startsWith('—') || text.startsWith('- ')) {
+              html += `<p class="no-indent">${escapeHtml(text)}</p>`;
+            } else {
+              html += `<p>${escapeHtml(text)}</p>`;
+            }
+          }
+          paragraphBuffer = [];
+        }
+
+        for (const rawLine of lines) {
+          const line = rawLine.trim();
+          if (!line) {
+            flushParagraph();
+            continue;
+          }
+          if (/^#{1,3}\s+/.test(line) || /^(Chương|Phần|Chapter)\s+[0-9IVXLCDM]+/i.test(line)) {
+            flushParagraph();
+            const cleanTitle = line.replace(/^#{1,3}\s+/, '').trim();
+            const cid = `chap-${chapterIndex++}`;
+            chapters.push({ id: cid, title: cleanTitle });
+            html += `<h2 class="book-chapter-title" id="${cid}">${escapeHtml(cleanTitle)}</h2>`;
+          } else {
+            paragraphBuffer.push(line);
+          }
+        }
+        flushParagraph();
+
+        if (!html) {
+          html = '<p class="no-indent">(Cuốn sách này chưa có nội dung văn bản.)</p>';
+        }
+
+        html += '<span id="einkEndSentinel" style="display:inline-block;width:1px;height:1px;"></span>';
+        return { html, chapters };
+      }
+
+      function layoutPages() {
+        const maskWidth = Math.floor(el.pageMask.clientWidth);
+        const maskHeight = Math.floor(el.pageMask.clientHeight);
+        if (maskWidth <= 0 || maskHeight <= 0) return;
+
+        const gap = 40;
+        state.pageStride = maskWidth + gap;
+
+        el.pageFlow.style.width = maskWidth + 'px';
+        el.pageFlow.style.height = maskHeight + 'px';
+        el.pageFlow.style.columnWidth = maskWidth + 'px';
+        el.pageFlow.style.columnGap = gap + 'px';
+
+        const sentinel = document.getElementById('einkEndSentinel');
+        let calculatedPages = 1;
+
+        if (sentinel) {
+          const flowRect = el.pageFlow.getBoundingClientRect();
+          const endRect = sentinel.getBoundingClientRect();
+          const relativeLeft = endRect.left - flowRect.left;
+          if (relativeLeft >= 0) {
+            calculatedPages = Math.floor(relativeLeft / state.pageStride) + 1;
+          }
+        }
+
+        const scrollBased = Math.max(1, Math.round((el.pageFlow.scrollWidth + gap) / state.pageStride));
+        state.totalPages = Math.max(1, calculatedPages, scrollBased);
+
+        const flowRect = el.pageFlow.getBoundingClientRect();
+        state.chapters.forEach(ch => {
+          const node = document.getElementById(ch.id);
+          if (node) {
+            const nodeRect = node.getBoundingClientRect();
+            const rel = Math.max(0, nodeRect.left - flowRect.left);
+            ch.page = Math.min(state.totalPages - 1, Math.floor(rel / state.pageStride));
+          } else {
+            ch.page = 0;
+          }
+        });
+
+        el.pageScrubber.max = state.totalPages;
+        el.scrubTotal.textContent = state.totalPages;
+      }
+
+      function openBook(bookId) {
+        const book = state.books.find(b => b.id === bookId);
+        if (!book) return;
+
+        state.activeBookId = book.id;
+        state.pageTurnCount = 0;
+        closeAllSheets();
+        setHudOpen(false);
+
+        el.footerBookTitle.textContent = book.title;
+        el.hudBookTitle.textContent = book.title;
+
+        const { html, chapters } = formatBookContentToHtml(book.content);
+        state.chapters = chapters;
+        el.pageFlow.innerHTML = html;
+
+        triggerEinkFlash(110);
+        el.libraryView.classList.remove('active');
+        el.readerView.classList.add('active');
+        el.osStatusbar.classList.add('minimal');
+
+        requestAnimationFrame(() => {
+          layoutPages();
+          let savedPage = book.currentPage || 0;
+          if (savedPage >= state.totalPages) {
+            savedPage = Math.round(((book.progress || 0) / 100) * (state.totalPages - 1));
+          }
+          goToPage(savedPage, false);
+        });
+      }
+
+      function backToLibrary() {
+        closeAllSheets();
+        setHudOpen(false);
+        state.activeBookId = null;
+        triggerEinkFlash(100);
+        el.readerView.classList.remove('active');
+        el.libraryView.classList.add('active');
+        el.osStatusbar.classList.remove('minimal');
+        renderLibrary();
+      }
+
+      function goToPage(pageIndex, countTurn = true) {
+        const clamped = Math.max(0, Math.min(state.totalPages - 1, pageIndex));
+        const changed = clamped !== state.currentPage;
+        state.currentPage = clamped;
+
+        const offsetX = clamped * state.pageStride;
+        el.pageFlow.style.transform = `translate3d(-${offsetX}px, 0, 0)`;
+
+        if (countTurn && changed && state.settings.refreshFreq > 0) {
+          state.pageTurnCount++;
+          if (state.pageTurnCount % state.settings.refreshFreq === 0) {
+            triggerEinkFlash(95);
+          }
+        }
+
+        const pct = state.totalPages <= 1 ? 100 : Math.round((clamped / (state.totalPages - 1)) * 100);
+        el.footerPageInfo.textContent = `Trang ${clamped + 1} / ${state.totalPages}`;
+        el.footerPercent.textContent = `${pct}%`;
+        el.pageScrubber.value = clamped + 1;
+        el.scrubCurrent.textContent = clamped + 1;
+
+        const book = getActiveBook();
+        if (book) {
+          book.currentPage = clamped;
+          book.progress = pct;
+          saveBooks();
+          updateBookmarkVisual();
+        }
+      }
+
+      function nextPage() {
+        if (!state.activeBookId) return;
+        if (state.hudOpen || state.activeSheet) {
+          setHudOpen(false);
+          closeAllSheets();
+          return;
+        }
+        if (state.currentPage < state.totalPages - 1) {
+          goToPage(state.currentPage + 1, true);
+        } else {
+          showToast('Bạn đã đọc đến trang cuối cùng của cuốn sách.');
+        }
+      }
+
+      function prevPage() {
+        if (!state.activeBookId) return;
+        if (state.hudOpen || state.activeSheet) {
+          setHudOpen(false);
+          closeAllSheets();
+          return;
+        }
+        if (state.currentPage > 0) {
+          goToPage(state.currentPage - 1, true);
+        } else {
+          showToast('Đây là trang đầu tiên.');
+        }
+      }
+
+      function getActiveBook() {
+        return state.books.find(b => b.id === state.activeBookId) || null;
+      }
+
+      /* ------------------------------------------------------------------------
+         8. BOOKMARK & MỤC LỤC (TOC)
+         ------------------------------------------------------------------------ */
+      function updateBookmarkVisual() {
+        const book = getActiveBook();
+        if (!book) return;
+        const marks = book.bookmarks || [];
+        const isMarked = marks.some(m => m.page === state.currentPage);
+        el.bookmarkRibbon.classList.toggle('saved', isMarked);
+        el.toggleBookmarkBtn.style.background = isMarked ? 'var(--eink-inverse-bg)' : 'transparent';
+        el.toggleBookmarkBtn.style.color = isMarked ? 'var(--eink-inverse-ink)' : 'var(--eink-ink)';
+      }
+
+      function toggleBookmark() {
+        const book = getActiveBook();
+        if (!book) return;
+        if (!Array.isArray(book.bookmarks)) book.bookmarks = [];
+
+        const idx = book.bookmarks.findIndex(m => m.page === state.currentPage);
+        if (idx >= 0) {
+          book.bookmarks.splice(idx, 1);
+          showToast(`Đã bỏ đánh dấu trang ${state.currentPage + 1}`);
+        } else {
+          book.bookmarks.push({
+            page: state.currentPage,
+            label: `Trang ${state.currentPage + 1} (${Math.round((state.currentPage / Math.max(1, state.totalPages - 1)) * 100)}%)`,
+            time: new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })
+          });
+          book.bookmarks.sort((a, b) => a.page - b.page);
+          showToast(`Đã đánh dấu trang ${state.currentPage + 1}`);
+        }
+        saveBooks();
+        updateBookmarkVisual();
+        if (state.activeSheet === 'tocSheet') renderTocList();
+      }
+
+      function renderTocList() {
+        const container = el.tocListContainer;
+        container.innerHTML = '';
+
+        if (state.tocMode === 'chapters') {
+          if (state.chapters.length === 0) {
+            container.innerHTML = '<p style="padding:20px 6px;font-size:13px;color:var(--eink-ink-muted);text-align:center;">Cuốn sách này chưa chia mục lục chương.</p>';
+            return;
+          }
+          state.chapters.forEach(ch => {
+            const item = document.createElement('div');
+            item.className = 'toc-item';
+            item.innerHTML = `
+              <span style="font-weight:600;">${
