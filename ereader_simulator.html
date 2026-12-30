@@ -1,0 +1,394 @@
+name: Build InkRead E-Ink APK
+​on:
+push:
+branches: [ main, master ]
+workflow_dispatch:
+​jobs:
+build-apk:
+runs-on: ubuntu-latest
+​steps:
+- name: Checkout repository
+uses: actions/checkout@v4
+​- name: Setup Java 17
+uses: actions/setup-java@v4
+with:
+distribution: 'temurin'
+java-version: '17'
+​- name: Setup Gradle
+uses: gradle/actions/setup-gradle@v4
+with:
+gradle-version: '8.7'
+​- name: Prepare Android Project & Embed InkRead HTML
+shell: bash
+run: |
+set -euo pipefail
+​# 1. Tự động tìm file HTML ứng dụng trong repository
+HTML_SRC=""
+if [ -f "ereader_simulator.html" ]; then
+HTML_SRC="ereader_simulator.html"
+elif [ -f "index.html" ]; then
+HTML_SRC="index.html"
+else
+HTML_SRC=$(find . -maxdepth 2 -type f -name ".html" ! -path "./android-build/" | head -n 1 || true)
+fi
+​if [ -z "$HTML_SRC" ] \vert{}\vert{} [ ! -f "$HTML_SRC" ]; then
+echo "::error::Không tìm thấy file ereader_simulator.html hoặc index.html trong repository!"
+exit 1
+fi
+echo "Đã tìm thấy file ứng dụng: $HTML_SRC"
+​# 2. Tạo cấu trúc dự án Android Native WebView
+APP_DIR="android-build"
+mkdir -p "$APP_DIR/app/src/main/java/com/inkread/ereader"
+mkdir -p "$APP_DIR/app/src/main/assets"
+mkdir -p "$APP_DIR/app/src/main/res/drawable"
+mkdir -p "$APP_DIR/app/src/main/res/values"
+​# 3. Nhúng file HTML và tải sẵn JSZip offline để đọc EPUB không cần mạng
+cp "$HTML_SRC" "$APP_DIR/app/src/main/assets/index.html"
+if curl -fsSL "https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js" -o "$APP_DIR/app/src/main/assets/jszip.min.js"; then
+sed -i 's|https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js|./jszip.min.js|g' "$APP_DIR/app/src/main/assets/index.html"
+echo "Đã tích hợp JSZip offline thành công."
+fi
+​# Mặc định toàn màn hình khi chạy dưới dạng ứng dụng Android APK
+sed -i 's/fullscreen: false/fullscreen: true/g' "$APP_DIR/app/src/main/assets/index.html"
+​# 4. Tạo settings.gradle
+cat << 'EOF_SETTINGS' > "$APP_DIR/settings.gradle"
+pluginManagement {
+repositories {
+google()
+mavenCentral()
+gradlePluginPortal()
+}
+}
+dependencyResolutionManagement {
+repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+repositories {
+google()
+mavenCentral()
+}
+}
+rootProject.name = "InkRead"
+include ':app'
+EOF_SETTINGS
+​# 5. Tạo gradle.properties
+cat << 'EOF_PROPS' > "$APP_DIR/gradle.properties"
+org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+android.useAndroidX=true
+android.nonTransitiveRClass=true
+EOF_PROPS
+​# 6. Tạo build.gradle gốc
+cat << 'EOF_ROOT_GRADLE' > "$APP_DIR/build.gradle"
+plugins {
+id 'com.android.application' version '8.4.2' apply false
+}
+EOF_ROOT_GRADLE
+​# 7. Tạo app/build.gradle
+cat << 'EOF_APP_GRADLE' > "$APP_DIR/app/build.gradle"
+plugins {
+id 'com.android.application'
+}
+​android {
+namespace 'com.inkread.ereader'
+compileSdk 34
+​defaultConfig {
+applicationId 'com.inkread.ereader'
+minSdk 24
+targetSdk 34
+versionCode 1
+versionName '1.0.0'
+}
+​buildTypes {
+debug {
+minifyEnabled false
+}
+release {
+minifyEnabled false
+}
+}
+​compileOptions {
+sourceCompatibility JavaVersion.VERSION_17
+targetCompatibility JavaVersion.VERSION_17
+}
+}
+EOF_APP_GRADLE
+​# 8. Tạo AndroidManifest.xml
+cat << 'EOF_MANIFEST' > "$APP_DIR/app/src/main/AndroidManifest.xml"
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+​<uses-permission android:name="android.permission.INTERNET" />
+<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+​<application
+android:allowBackup="true"
+android:icon="@drawable/ic_launcher"
+android:label="InkRead E-Ink"
+android:theme="@style/InkReadTheme"
+android:usesCleartextTraffic="true"
+android:hardwareAccelerated="true">
+​<activity
+android:name=".MainActivity"
+android:exported="true"
+android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout">
+<intent-filter>
+<action android:name="android.intent.action.MAIN" />
+<category android:name="android.intent.category.LAUNCHER" />
+</intent-filter>
+</activity>
+</application>
+</manifest>
+EOF_MANIFEST
+​# 9. Tạo Theme màu giấy E-Ink
+cat << 'EOF_STYLES' > "$APP_DIR/app/src/main/res/values/styles.xml"
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+<style name="InkReadTheme" parent="@android:style/Theme.Material.Light.NoActionBar">
+<item name="android:statusBarColor">#efede4</item>
+<item name="android:windowLightStatusBar">true</item>
+<item name="android:navigationBarColor">#efede4</item>
+<item name="android:windowBackground">#efede4</item>
+</style>
+</resources>
+EOF_STYLES
+​# 10. Tạo biểu tượng ứng dụng E-Ink Vector
+cat << 'EOF_ICON' > "$APP_DIR/app/src/main/res/drawable/ic_launcher.xml"
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+android:width="108dp"
+android:height="108dp"
+android:viewportWidth="108"
+android:viewportHeight="108">
+<path
+android:fillColor="#EFEDE4"
+android:pathData="M0,0h108v108h-108z" />
+<path
+android:fillColor="#1A1A18"
+android:pathData="M24,26 C24,22.7 26.7,20 30,20 L52,20 C53.2,20 54,20.8 54,22 L54,84 C54,85.2 53.2,86 52,86 L30,86 C26.7,86 24,83.3 24,80 Z" />
+<path
+android:fillColor="#EFEDE4"
+android:pathData="M29,26 L49,26 L49,80 L29,80 Z" />
+<path
+android:fillColor="#1A1A18"
+android:pathData="M54,22 C54,20.8 54.8,20 56,20 L78,20 C81.3,20 84,22.7 84,26 L84,80 C84,83.3 81.3,86 78,86 L56,86 C54.8,86 54,85.2 54,84 Z" />
+<path
+android:fillColor="#EFEDE4"
+android:pathData="M59,26 L79,26 L79,80 L59,80 Z" />
+<path
+android:fillColor="#1A1A18"
+android:pathData="M33,36h12v3h-12z M33,44h12v3h-12z M33,52h10v3h-10z M63,36h12v3h-12z M63,44h12v3h-12z M63,52h10v3h-10z" />
+</vector>
+EOF_ICON
+​# 11. Tạo MainActivity.java (WebView + chọn tệp + nút âm lượng lật trang + nút Back thông minh)
+cat << 'EOF_JAVA' > "$APP_DIR/app/src/main/java/com/inkread/ereader/MainActivity.java"
+package com.inkread.ereader;
+​import android.annotation.SuppressLint;
+import android.app.Activity;
+import android.content.Intent;
+import android.net.Uri;
+import android.os.Bundle;
+import android.view.KeyEvent;
+import android.view.View;
+import android.webkit.JavascriptInterface;
+import android.webkit.ValueCallback;
+import android.webkit.WebChromeClient;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.Toast;
+​/
+* MainActivity bọc ứng dụng InkRead OS E-Ink trong WebView gốc:
+* - Hỗ trợ chọn tệp .epub/.txt/.md/.xml/.json từ bộ nhớ máy.
+* - Hỗ trợ phím Âm lượng Lên/Xuống để lật trang khi đang đọc sách.
+* - Nút Back quay về thư viện hoặc đóng bảng cài đặt trước khi thoát app.
+* - Cho phép kết nối trực tiếp tới OPDS & Google Drive mà không bị chặn CORS.
+*/
+public class MainActivity extends Activity {
+​private static final int FILE_CHOOSER_REQUEST_CODE = 1001;
+private WebView webView;
+private ValueCallback<Uri[]> fileUploadCallback;
+private volatile boolean isReadingMode = false;
+private long lastBackPressTime = 0L;
+​private final class InkReadBridge {
+@JavascriptInterface
+public void setReadingMode(boolean active) {
+isReadingMode = active;
+}
+}
+​@SuppressLint("SetJavaScriptEnabled")
+@SuppressWarnings("deprecation")
+@Override
+protected void onCreate(Bundle savedInstanceState) {
+super.onCreate(savedInstanceState);
+​webView = new WebView(this);
+webView.setOverScrollMode(View.OVER_SCROLL_NEVER);
+setContentView(webView);
+​WebSettings settings = webView.getSettings();
+settings.setJavaScriptEnabled(true);
+settings.setDomStorageEnabled(true);
+settings.setDatabaseEnabled(true);
+settings.setAllowFileAccess(true);
+settings.setAllowContentAccess(true);
+settings.setAllowFileAccessFromFileURLs(true);
+settings.setAllowUniversalAccessFromFileURLs(true);
+settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+settings.setCacheMode(WebSettings.LOAD_DEFAULT);
+​webView.addJavascriptInterface(new InkReadBridge(), "AndroidInkRead");
+​webView.setWebViewClient(new WebViewClient() {
+@Override
+public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+Uri uri = request.getUrl();
+String scheme = uri.getScheme();
+if ("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme)) {
+try {
+startActivity(new Intent(Intent.ACTION_VIEW, uri));
+} catch (Exception ignored) { }
+return true;
+}
+return false;
+}
+​@Override
+public void onPageFinished(WebView view, String url) {
+super.onPageFinished(view, url);
+// Đồng bộ trạng thái đang đọc sách để kích hoạt phím cứng Âm lượng lật trang
+view.evaluateJavascript(
+"(function(){" +
+"if(window.__inkBridgeInit)return;window.__inkBridgeInit=true;" +
+"var rv=document.getElementById('readerView');if(!rv)return;" +
+"var sync=function(){try{AndroidInkRead.setReadingMode(rv.classList.contains('active'));}catch(e){}};" +
+"sync();" +
+"new MutationObserver(sync).observe(rv,{attributes:true,attributeFilter:['class']});" +
+"})();",
+null
+);
+}
+});
+​webView.setWebChromeClient(new WebChromeClient() {
+@Override
+public boolean onShowFileChooser(
+WebView view,
+ValueCallback<Uri[]> filePathCallback,
+FileChooserParams fileChooserParams) {
+if (fileUploadCallback != null) {
+fileUploadCallback.onReceiveValue(null);
+}
+fileUploadCallback = filePathCallback;
+​Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
+intent.addCategory(Intent.CATEGORY_OPENABLE);
+intent.setType("/");
+try {
+startActivityForResult(
+Intent.createChooser(intent, "Chọn tệp sách (.epub, .txt, .md, .xml, .json)"),
+FILE_CHOOSER_REQUEST_CODE
+);
+return true;
+} catch (Exception e) {
+fileUploadCallback = null;
+Toast.makeText(MainActivity.this, "Không mở được trình chọn tệp", Toast.LENGTH_SHORT).show();
+return false;
+}
+}
+});
+​webView.loadUrl("file:///android_asset/index.html");
+}
+​@SuppressWarnings("deprecation")
+@Override
+protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+super.onActivityResult(requestCode, resultCode, data);
+if (requestCode == FILE_CHOOSER_REQUEST_CODE && fileUploadCallback != null) {
+Uri[] results = null;
+if (resultCode == RESULT_OK && data != null) {
+Uri singleUri = data.getData();
+if (singleUri != null) {
+results = new Uri[]{ singleUri };
+} else if (data.getClipData() != null) {
+int count = data.getClipData().getItemCount();
+results = new Uri[count];
+for (int i = 0; i < count; i++) {
+results[i] = data.getClipData().getItemAt(i).getUri();
+}
+}
+}
+fileUploadCallback.onReceiveValue(results);
+fileUploadCallback = null;
+}
+}
+​@Override
+public boolean dispatchKeyEvent(KeyEvent event) {
+int keyCode = event.getKeyCode();
+if (isReadingMode && (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN || keyCode == KeyEvent.KEYCODE_VOLUME_UP)) {
+if (event.getAction() == KeyEvent.ACTION_DOWN) {
+String target = (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) ? "zoneNext" : "zonePrev";
+webView.evaluateJavascript(
+"(function(){var z=document.getElementById('" + target + "');if(z)z.click();})();",
+null
+);
+}
+return true;
+}
+return super.dispatchKeyEvent(event);
+}
+​@SuppressWarnings("deprecation")
+@Override
+public void onBackPressed() {
+String js = "(function(){" +
+"var s=document.getElementById('sleepScreen');" +
+"if(s&&s.classList.contains('active')){s.click();return true;}" +
+"var modals=['confirmModal','pasteModal','webImportModal'];" +
+"for(var i=0;i<modals.length;i++){var m=document.getElementById(modals[i]);if(m&&m.classList.contains('open')){m.classList.remove('open');return true;}}" +
+"var sheets=document.querySelectorAll('.eink-sheet.open');" +
+"if(sheets.length>0){sheets.forEach(function(el){el.classList.remove('open');});return true;}" +
+"var rv=document.getElementById('readerView');" +
+"if(rv&&rv.classList.contains('active')){var b=document.getElementById('backToLibBtn');if(b){b.click();return true;}}" +
+"return false;" +
+"})()";
+​webView.evaluateJavascript(js, value -> {
+if (!"true".equals(value)) {
+long now = System.currentTimeMillis();
+if (now - lastBackPressTime < 2000L) {
+finish();
+} else {
+lastBackPressTime = now;
+Toast.makeText(MainActivity.this, "Bấm Quay lại lần nữa để thoát InkRead", Toast.LENGTH_SHORT).show();
+}
+}
+});
+}
+​@Override
+protected void onPause() {
+super.onPause();
+if (webView != null) webView.onPause();
+}
+​@Override
+protected void onResume() {
+super.onResume();
+if (webView != null) webView.onResume();
+}
+​@Override
+protected void onDestroy() {
+if (webView != null) {
+webView.destroy();
+webView = null;
+}
+super.onDestroy();
+}
+}
+EOF_JAVA
+​- name: Accept Android SDK Licenses
+shell: bash
+run: |
+if [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+fi
+​- name: Build Android APK
+working-directory: android-build
+run: gradle assembleDebug --no-daemon
+​- name: Rename Output APK
+shell: bash
+run: |
+mkdir -p output
+cp android-build/app/build/outputs/apk/debug/app-debug.apk output/InkRead-EInk.apk
+ls -lh output/InkRead-EInk.apk
+​- name: Upload InkRead-EInk.apk
+uses: actions/upload-artifact@v4
+with:
+name: InkRead-EInk-APK
+path: output/InkRead-EInk.apk
+retention-days: 30
